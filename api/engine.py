@@ -5,6 +5,7 @@ import hashlib
 import re
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -33,7 +34,9 @@ class Session:
         self.shown = set()
         self.busy = False
 
-    async def accept_topic(self, topic: str) -> Card | None:
+    async def accept_topic(
+        self, topic: str, *, on_search: Callable[[], Awaitable[None]] | None = None
+    ) -> Card | None:
         if not TOPIC.fullmatch(topic):
             raise ValueError
         key = hashlib.sha256(self.salt + topic.encode()).digest()
@@ -48,6 +51,8 @@ class Session:
         self.last = self.recent[key] = now
         try:
             async with asyncio.timeout(self.timeout):
+                if on_search:
+                    await on_search()
                 card = await self.search.find(topic)
             if card and (key, card.url) not in self.shown:
                 self.shown.add((key, card.url))

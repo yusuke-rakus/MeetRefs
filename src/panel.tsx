@@ -2,13 +2,18 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
+  Check,
+  ChevronsUpDown,
   CircleAlert,
-  FileText,
+  Copy,
   Folder,
   Globe,
+  Info,
+  LoaderCircle,
   LockKeyhole,
-  Search,
   Play,
+  RefreshCw,
+  Search,
   Square,
 } from "lucide-react";
 import {
@@ -19,6 +24,7 @@ import {
   type State,
   type Status,
 } from "./session";
+import { MeetingArt } from "./meeting-art";
 import "./style.css";
 
 const labels: Record<Status, string> = {
@@ -29,63 +35,90 @@ const labels: Record<Status, string> = {
   error: "接続エラー",
   disconnected: "未接続",
   projectUnavailable: "開始できません",
-  wrongTab: "Meet を開いてください",
+  wrongTab: "会議未選択",
   searchError: "検索失敗・音声取得中",
 };
 const problems: Partial<Record<Status, string>> = {
-  error: "ローカル API への接続を確認してください。",
-  disconnected: "文字起こしまたは検索が未接続です。",
-  projectUnavailable: "選択したプロジェクトを取得できませんでした。",
+  error:
+    "ローカル API と Google Meet の接続を確認して、拡張アイコンをもう一度クリックしてください。",
+  disconnected:
+    "LM Studio の起動と Codex のログインを確認して、拡張アイコンをもう一度クリックしてください。",
+  projectUnavailable:
+    "拡張アイコンをクリックして、別のプロジェクトを選ぶか「プロジェクトなし」で開始してください。",
 };
-function AppIcon() {
+
+function Help() {
   return (
-    <svg
-      className="app-icon"
-      width="40"
-      height="40"
-      viewBox="0 0 64 64"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="sky" x2="0" y2="1">
-          <stop stopColor="var(--color-sky-400)" />
-          <stop offset="0.6" stopColor="var(--color-blue-500)" />
-          <stop offset="1" stopColor="var(--color-blue-600)" />
-        </linearGradient>
-      </defs>
-      <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#sky)" />
-      <rect
-        x="2.5"
-        y="2.5"
-        width="59"
-        height="59"
-        rx="14.5"
-        fill="none"
-        stroke="var(--color-white)"
-        strokeOpacity=".35"
-      />
-      <path
-        d="M12 29v6M22 22v20M32 14v36M42 19v26M52 28v8"
-        stroke="var(--color-white)"
-        strokeLinecap="round"
-        strokeWidth="5.5"
-      />
-    </svg>
+    <>
+      <button
+        type="button"
+        className="tool"
+        aria-label="使い方"
+        title="使い方"
+        popoverTarget="help"
+      >
+        <Info size={19} />
+      </button>
+      <aside id="help" popover="auto" aria-label="使い方">
+        <h2>Meet Docs の使い方</h2>
+        <p>
+          参加者の同意を得て、Google Meet
+          の会議タブで拡張アイコンをクリックし、「会議を開始」を押します。
+        </p>
+        <p>
+          対象はタブで再生される音声です。自分のマイクの音声は直接取り込みません。
+        </p>
+        <p>
+          文字起こしと質問判定はこの Mac
+          で行います。外部に検索語を送信できる会議でのみ使用してください。
+        </p>
+        <button type="button" popoverTarget="help" popoverTargetAction="hide">
+          閉じる
+        </button>
+      </aside>
+    </>
   );
 }
 
 function Evidence({ card }: { card: Card }) {
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(""), 2200);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(
+        [card.summary, card.source, card.url].join("\n"),
+      );
+      setFeedback("コピーしました");
+    } catch {
+      setFeedback("コピーできません");
+    }
+  }
   return (
     <article className="evidence">
-      <h2>
-        <Globe size={16} />
-        Web検索の回答
-      </h2>
+      <div className="result-heading">
+        <h2>Web検索の回答</h2>
+        <span role="status">{feedback}</span>
+        <button
+          className="tool"
+          onClick={copy}
+          title="回答と出典をコピー"
+          aria-label="回答と出典をコピー"
+        >
+          {feedback === "コピーしました" ? (
+            <Check size={17} />
+          ) : (
+            <Copy size={16} />
+          )}
+        </button>
+      </div>
       <p>{card.summary}</p>
+      <h3>出典</h3>
       <a href={card.url} target="_blank" rel="noreferrer">
-        <span className="file-icon">
-          <FileText size={20} strokeWidth={1.8} />
-        </span>
+        <Globe size={23} strokeWidth={1.55} />
         <span className="source">
           {card.source}
           <small>{new URL(card.url).hostname}</small>
@@ -96,25 +129,40 @@ function Evidence({ card }: { card: Card }) {
   );
 }
 
-function EmptyState({ running }: { running: boolean }) {
-  return (
-    <div className="empty">
-      <div className="papers" aria-hidden="true">
-        <div className="sheet">
-          <i />
-          <i />
-          <i />
-          <i />
-        </div>
-        <span>
-          <Search size={30} strokeWidth={2.5} />
-        </span>
+function Standby({ status }: { status: Status }) {
+  const problem = problems[status];
+  if (problem)
+    return (
+      <div className="center" role="alert">
+        <CircleAlert className="warning" size={46} strokeWidth={1.5} />
+        <h2>接続を確認してください</h2>
+        <p>{problem}</p>
       </div>
-      <h2>{running ? "会話を確認中" : "Web検索"}</h2>
+    );
+  if (active(status))
+    return (
+      <div className="center">
+        <div className="wave" aria-hidden="true">
+          {[
+            4, 8, 14, 22, 10, 34, 52, 27, 14, 36, 64, 44, 19, 29, 47, 24, 12,
+            20, 14, 8, 4,
+          ].map((height, i) => (
+            <i key={i} style={{ height, animationDelay: i * -0.31 + "s" }} />
+          ))}
+        </div>
+        <h2>
+          {status === "starting" ? "接続しています" : "質問を待っています"}
+        </h2>
+        <p>会議で質問が出ると、ここに回答と出典が表示されます。</p>
+      </div>
+    );
+  return (
+    <div className="center">
+      <MeetingArt />
+      <h2>{status === "wrongTab" ? "会議タブを選択" : "Google Meet で使う"}</h2>
       <p>
-        会議で質問が出ると、
-        <br />
-        回答と出典がここに表示されます。
+        Google Meet の会議タブで、ツールバーの Meet Docs
+        アイコンをクリックしてください。
       </p>
     </div>
   );
@@ -134,58 +182,66 @@ function ProjectPicker({
 
   return (
     <form
-      className="project-picker"
+      className="project-picker center"
       onSubmit={(event) => {
         event.preventDefault();
         if (!loading) onStart(selected?.id ?? null);
       }}
     >
-      <label htmlFor="codex-project">Codex プロジェクト</label>
-      <select
-        id="codex-project"
-        value={selected?.id ?? ""}
-        onChange={(event) => setSelectedId(event.target.value)}
-        disabled={loading}
-      >
-        <option value="">プロジェクトなし</option>
-        {projects?.map((project) => (
-          <option key={project.id} value={project.id}>
-            {project.name}
-          </option>
-        ))}
-      </select>
-      {loading && <p role="status">プロジェクトを読み込み中</p>}
-      {projects?.length === 0 && (
-        <p>Codex にローカルプロジェクトがありません。</p>
-      )}
-      {projects === null && (
-        <p role="alert">Codex のプロジェクト一覧を取得できませんでした。</p>
-      )}
-      {selected && (
-        <div className="project-roots">
-          {selected.roots.map((path, index) => (
-            <p key={index}>{path}</p>
-          ))}
-        </div>
-      )}
-      <div className="project-actions">
-        <button type="submit" disabled={loading}>
-          <Play size={14} />
-          会議を開始
-        </button>
-        {projects === null && (
-          <button
-            className="secondary"
-            type="button"
-            onClick={() => {
-              setProjects(undefined);
-              setAttempt(attempt + 1);
-            }}
+      <MeetingArt />
+      <h2>会議の準備</h2>
+      <p>
+        会話の中の質問を Web で調べ、
+        <br />
+        回答と出典をここに表示します。
+      </p>
+      <div className="settings">
+        <label htmlFor="codex-project">
+          <Folder size={17} />
+          Codex プロジェクト
+        </label>
+        <div className="picker">
+          <select
+            id="codex-project"
+            value={selected?.id ?? ""}
+            onChange={(event) => setSelectedId(event.target.value)}
+            disabled={loading}
           >
-            再読み込み
-          </button>
+            <option value="">
+              {loading ? "読み込み中…" : "プロジェクトなし"}
+            </option>
+            {projects?.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+          <ChevronsUpDown size={16} aria-hidden="true" />
+        </div>
+        {projects?.length === 0 && <p>選択できるプロジェクトはありません。</p>}
+        {projects === null && (
+          <div className="retry">
+            <p role="alert">一覧を取得できませんでした。</p>
+            <button
+              type="button"
+              onClick={() => {
+                setProjects(undefined);
+                setAttempt(attempt + 1);
+              }}
+            >
+              <RefreshCw size={12} />
+              再読み込み
+            </button>
+          </div>
         )}
+        {selected?.roots.map((path, index) => (
+          <p key={index}>{path}</p>
+        ))}
       </div>
+      <button className="primary" type="submit" disabled={loading}>
+        <Play size={13} fill="currentColor" />
+        会議を開始
+      </button>
     </form>
   );
 }
@@ -221,11 +277,10 @@ function Panel() {
   }, []);
   const { card, meetingId, projectName, status } = state;
   const running = active(status);
-  const problem = problems[status];
   return (
     <main className="panel" data-status={status}>
       <header className="toolbar">
-        <AppIcon />
+        <img src="icons/meet-48.png" width="32" height="32" alt="" />
         <div className="identity">
           <h1>Meet Docs</h1>
           <div role="status">
@@ -233,25 +288,18 @@ function Panel() {
             {labels[status]}
           </div>
         </div>
-        {!running && status !== "selecting" && (
-          <span className="hint">拡張アイコンで開始</span>
-        )}
-        {running && (
+        {running ? (
           <button
             onClick={() => port?.postMessage({ stop: true })}
             className="stop"
           >
-            <Square size={11} fill="currentColor" />
+            <Square size={10} fill="currentColor" />
             停止
           </button>
+        ) : (
+          <Help />
         )}
       </header>
-      {problem && (
-        <p role="alert">
-          <CircleAlert size={16} />
-          {problem}
-        </p>
-      )}
       {running && projectName && (
         <p className="meeting-project">
           <Folder size={15} aria-hidden="true" />
@@ -259,6 +307,12 @@ function Panel() {
         </p>
       )}
       <section className="workspace" aria-live="polite">
+        {state.searching && card && (
+          <div role="status" className="searching">
+            <LoaderCircle size={15} />
+            Web を検索中…
+          </div>
+        )}
         {status === "selecting" && meetingId ? (
           <ProjectPicker
             key={meetingId}
@@ -267,14 +321,24 @@ function Panel() {
             }
           />
         ) : card ? (
-          <Evidence key={card.url} card={card} />
+          <Evidence key={card.url + card.summary} card={card} />
+        ) : state.searching ? (
+          <div className="center">
+            <Search className="magnifier" size={44} strokeWidth={1.6} />
+            <h2>Web を検索中</h2>
+            <p>回答の出典を確認しています。</p>
+          </div>
         ) : (
-          !problem && <EmptyState running={running} />
+          <Standby status={status} />
         )}
       </section>
       <footer>
-        <LockKeyhole size={12} />
-        文字起こしと質問判定はこの Mac で処理し、検索語を Codex に送信します
+        <LockKeyhole size={13} aria-hidden="true" />
+        <span>
+          音声はこの Mac で処理します。
+          <br />
+          検索語のみを Codex に送信します。
+        </span>
       </footer>
     </main>
   );

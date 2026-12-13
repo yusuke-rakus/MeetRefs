@@ -213,6 +213,8 @@ def test_local_live_route(monkeypatch, tmp_path, decision, expected):
                 socket.send_bytes(speech)
                 for _ in range(SILENCE_FRAMES):
                     socket.send_bytes(bytes(FRAME_BYTES))
+                if expected == "card":
+                    assert socket.receive_json() == {"status": "running", "searching": True}
                 assert socket.receive_json() == {
                     "status": "running" if expected == "card" else expected
                 }

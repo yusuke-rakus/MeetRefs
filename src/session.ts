@@ -14,6 +14,7 @@ export type Status =
 export type State = {
   status: Status;
   card?: Card;
+  searching?: boolean;
   meetingId?: string;
   projectName?: string;
 };
@@ -120,19 +121,19 @@ export function connect(
     ended = true;
     clearTimeout(timer);
     socket.close();
-    onChange({ ...state, status });
+    onChange({ status });
   }
   socket.onclose = () => finish("error");
   socket.onmessage = ({ data }) => {
     if (ended) return;
     try {
-      const { status, card, projectName } = JSON.parse(data);
+      const { status, card, projectName, searching } = JSON.parse(data);
       if (card) {
         if (!validCard(card)) return;
         state = { ...state, card };
       } else if (status === "running" || status === "searchError") {
         clearTimeout(timer);
-        state = { ...state, status };
+        state = { ...state, status, searching: searching === true };
         if (typeof projectName === "string") state.projectName = projectName;
       } else if (status === "disconnected" || status === "projectUnavailable")
         return finish(status);

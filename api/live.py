@@ -20,10 +20,13 @@ async def serve_live(ws: WebSocket, *, recognize: Recognize, project: Project | 
         return
     session = Session(WebSearch(binary))
 
+    async def searching():
+        await ws.send_json({"status": "running", "searching": True})
+
     async def lookup(line: str):
         try:
             topic = await judge.topic(line)
-            card = await session.accept_topic(topic) if topic else None
+            card = await session.accept_topic(topic, on_search=searching) if topic else None
         except Disconnected:
             raise
         except Exception:

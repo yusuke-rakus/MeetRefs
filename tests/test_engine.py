@@ -14,7 +14,12 @@ def test_rate_and_busy():
         search = AsyncMock()
         search.find.return_value = None
         session = Session(search)
-        await asyncio.gather(session.accept_topic(ASK), session.accept_topic("東京タワーの高さ"))
+        notify = AsyncMock()
+        await asyncio.gather(
+            session.accept_topic(ASK, on_search=notify),
+            session.accept_topic("東京タワーの高さ", on_search=notify),
+        )
+        notify.assert_awaited_once_with()
         assert search.find.await_count == 1
         assert not session.shown
 
