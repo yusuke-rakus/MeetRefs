@@ -28,7 +28,7 @@ def load_qwen(model_path: Path) -> Callable[[bytes], str]:
         from scipy.signal import resample_poly
     except ModuleNotFoundError as exc:
         raise RuntimeError(
-            "requirements-local.txt の依存パッケージをインストールしてください。"
+            "mise run setup で文字起こしの依存パッケージをインストールしてください。"
         ) from exc
     except ImportError as exc:
         raise RuntimeError(
