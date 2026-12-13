@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .connectors import Disconnected, app_server, rpc
+from .codex import Disconnected, app_server, rpc
 
 
 @dataclass(frozen=True)

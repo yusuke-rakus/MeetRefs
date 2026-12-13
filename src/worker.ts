@@ -1,4 +1,4 @@
-import { live, type State } from "./session";
+import type { State } from "./session";
 import { meeting, leavesMeeting } from "./meeting";
 
 const panels = new Map<number, chrome.runtime.Port>();
@@ -11,7 +11,6 @@ type Capture = {
 let current: Capture | undefined;
 let closing = Promise.resolve();
 let creating: Promise<void> | undefined;
-let pendingDemo: number | undefined;
 const pendingState = new Map<number, State>();
 
 function show(window: number, state: State) {
@@ -53,10 +52,6 @@ chrome.runtime.onConnect.addListener((port) => {
       pendingState.delete(win);
       if (current?.window === win) show(win, latest);
       else if (pending) show(win, pending);
-      if (pendingDemo === win) {
-        pendingDemo = undefined;
-        port.postMessage({ demo: true });
-      }
     }
     const job = current;
     if (!job || win !== job.window || panels.get(win) !== port) return;
@@ -130,18 +125,9 @@ async function start(job: Capture, projectId: string | null) {
 chrome.action.onClicked.addListener(async (tab) => {
   const win = tab.windowId;
   const opening = chrome.sidePanel.open({ windowId: win });
-  if (!live) pendingDemo = win;
   try {
     await opening;
   } catch {
-    pendingDemo = undefined;
-    return;
-  }
-  if (!live) {
-    if (pendingDemo === win && panels.has(win)) {
-      pendingDemo = undefined;
-      panels.get(win)?.postMessage({ demo: true });
-    }
     return;
   }
   if (current) stop();

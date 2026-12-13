@@ -5,7 +5,7 @@ from dataclasses import asdict
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .channel import receive
-from .codex import CodexSearch, Disconnected
+from .codex import Disconnected, check_login
 from .engine import Session
 from .lm_studio import lm_studio
 from .local_audio import LocalAudio, Recognize
@@ -18,13 +18,15 @@ async def serve_live(ws: WebSocket, *, recognize: Recognize, project: Project | 
     if not binary:
         await ws.send_json({"status": "disconnected"})
         return
-    search = CodexSearch(binary)
-    session = Session(search, web_search=WebSearch(binary))
+    session = Session(WebSearch(binary))
+
+    async def searching():
+        await ws.send_json({"status": "running", "searching": True})
 
     async def lookup(line: str):
         try:
             topic = await judge.topic(line)
-            card = await session.accept_topic(topic) if topic else None
+            card = await session.accept_topic(topic, on_search=searching) if topic else None
         except Disconnected:
             raise
         except Exception:
@@ -36,7 +38,7 @@ async def serve_live(ws: WebSocket, *, recognize: Recognize, project: Project | 
 
     try:
         async with lm_studio() as judge, asyncio.TaskGroup() as tasks:
-            await search.connect()
+            await check_login(binary)
             adapter = LocalAudio(recognize)
 
             async def consume():

@@ -6,7 +6,6 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "build": "vite build",
-    "build:live": "vite build --mode live",
     "check": "prettier --check src public *.html *.ts *.js package.json tsconfig.json && eslint src vite.config.ts --max-warnings 0 && tsc --noEmit && vitest run && pnpm build"
   },
   "dependencies": {

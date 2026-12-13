@@ -1,2 +1,0 @@
-# Optional speech recognition on Apple Silicon macOS.
-mlx-audio[stt]==0.6.10

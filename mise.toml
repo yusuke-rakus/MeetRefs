@@ -1,0 +1,49 @@
+[tools]
+node = "24.22.2"
+pnpm = "11.25.0"
+python = "3.12.16"
+uv = "0.13.15"
+
+[env]
+UV_PYTHON_DOWNLOADS = "never"
+
+[tasks.setup]
+description = "依存パッケージとモデルを準備"
+run = [
+  'uv sync --locked --python "$(mise which python)"',
+  "pnpm install --frozen-lockfile",
+  ".venv/bin/python -m scripts.setup",
+]
+
+[tasks.build]
+description = "実音声版の Chrome 拡張をビルド"
+run = "pnpm build"
+
+[tasks.start]
+description = "実音声版の拡張と会議用 API を準備して起動"
+run = ".venv/bin/python -m scripts.start"
+
+[tasks.stop]
+description = "このプロジェクトから起動した API を停止"
+run = ".venv/bin/python -m scripts.start --stop"
+
+[tasks.doctor]
+description = "実行環境、モデル、検索ツールを診断"
+run = '''
+if [ ! -x .venv/bin/python ]; then
+  echo "Python 環境がありません。mise run setup を実行してください。"
+  exit 1
+fi
+.venv/bin/python -m scripts.doctor
+'''
+
+[tasks.check]
+description = "フロントエンドと API の検証"
+run = [
+  "uv lock --check",
+  "uv pip check",
+  ".venv/bin/ruff check api scripts tests",
+  ".venv/bin/ruff format --check api scripts tests",
+  ".venv/bin/python -m pytest -q",
+  "pnpm check",
+]

@@ -25,50 +25,16 @@ HEADERS = {"host": server.HOST, "origin": server.ORIGIN}
 )
 def test_browser_boundary(headers):
     client = TestClient(server.create_app("fixture"))
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/demo", headers=headers):
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/live", headers=headers):
         pytest.fail("unexpected origin")
 
 
 def test_bad_pair():
     client = TestClient(server.create_app("fixture"))
-    with client.websocket_connect("/demo", headers=HEADERS) as socket:
+    with client.websocket_connect("/live", headers=HEADERS) as socket:
         socket.send_text("wrong")
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
-
-
-def test_demo_socket(monkeypatch):
-    from api.demo import utterances
-
-    monkeypatch.setattr(server, "utterances", lambda: utterances(0.55))
-    client = TestClient(server.create_app("fixture"))
-    with client.websocket_connect("/demo", headers=HEADERS) as socket:
-        socket.send_text("fixture")
-        assert socket.receive_json() == {"status": "running"}
-        assert socket.receive_json() == {
-            "card": {
-                "summary": "切替は火曜で確定。金曜は旧案。",
-                "source": "切替の決定メモ",
-                "url": "memo.html",
-            }
-        }
-        assert socket.receive_json() == {
-            "card": {
-                "summary": "星空フェスの開催日は8月24日です。",
-                "source": "星空フェス 開催案内",
-                "url": "web-demo.html",
-                "web": True,
-            }
-        }
-        assert socket.receive_json() == {"status": "done"}
-
-
-@pytest.mark.parametrize("mode", ["live", "projects"])
-def test_demo_only_server_rejects_live_routes(mode):
-    client = TestClient(server.create_app("fixture"))
-    with client.websocket_connect(f"/{mode}", headers=HEADERS) as socket:
-        socket.send_text("fixture")
-        assert socket.receive_json() == {"status": "disconnected"}
 
 
 def test_projects_socket_lists_folder_projects_after_pairing(monkeypatch, tmp_path):
@@ -132,7 +98,7 @@ def test_projects_socket_lists_folder_projects_after_pairing(monkeypatch, tmp_pa
 
 def test_live_rejects_unknown_project_before_connecting_audio(monkeypatch, tmp_path):
     from api import live
-    from api.connectors import Disconnected
+    from api.codex import Disconnected
 
     read = AsyncMock(side_effect=Disconnected)
     serve = AsyncMock()
@@ -152,29 +118,43 @@ def test_live_rejects_unknown_project_before_connecting_audio(monkeypatch, tmp_p
     serve.assert_not_awaited()
 
 
+@pytest.mark.parametrize("status", [503, 200])
+def test_lm_studio_unavailable(status):
+    from api.codex import Disconnected
+    from api.lm_studio import BASE_URL, QuestionJudge
+
+    async def check():
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(status, json={"models": None})
+        )
+        async with httpx.AsyncClient(base_url=BASE_URL, transport=transport) as client:
+            with pytest.raises(Disconnected):
+                await QuestionJudge(client).connect()
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize(
     ("decision", "expected"),
     [
-        ({"search": True, "topic": "請求書の締切"}, "card"),
+        ({"search": True, "topic": "富士山の標高"}, "card"),
         ({"search": False, "topic": ""}, "running"),
         ({"search": True, "topic": "別の案件"}, "searchError"),
-        ({"search": True, "topic": "請求書の締切"}, "web-card"),
         (None, "disconnected"),
     ],
 )
 def test_local_live_route(monkeypatch, tmp_path, decision, expected):
     from api import live, local_audio
-    from api.engine import Card, WebCard, topics
-    from api.lm_studio import BASE_URL, MODEL, LMStudio
+    from api.engine import Card
+    from api.lm_studio import BASE_URL, MODEL
     from api.projects import Project
 
-    question = "請求書の締切は金曜で間違いない？"
-    assert not list(topics(question))
+    question = "富士山の標高は何メートルですか？"
     speech = b"\x00\x10" * (FRAME_BYTES // 2)
     card = Card(
-        "請求書の締切は金曜で確定。",
-        "決定メモ",
-        "https://docs.google.com/document/d/abc123_example/edit",
+        "富士山の標高は3776メートルです。",
+        "山の標高",
+        "https://example.org/mountain",
     )
 
     @asynccontextmanager
@@ -187,10 +167,12 @@ def test_local_live_route(monkeypatch, tmp_path, decision, expected):
 
         yield recognize
 
-    def respond(request):
+    async def respond(self, request):
+        assert str(request.url).startswith(BASE_URL + "/")
         if request.url.path == "/api/v1/models":
-            models = [{"type": "llm", "key": MODEL, "loaded_instances": [{"id": "fixture"}]}]
-            return httpx.Response(200, json={"models": models if decision is not None else []})
+            instances = [{"id": "fixture"}] if decision is not None else []
+            model = {"type": "llm", "key": MODEL, "loaded_instances": instances}
+            return httpx.Response(200, json={"models": [model]})
         assert request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
         assert body["model"] == "fixture"
@@ -203,24 +185,14 @@ def test_local_live_route(monkeypatch, tmp_path, decision, expected):
             },
         )
 
-    @asynccontextmanager
-    async def studio():
-        async with httpx.AsyncClient(
-            base_url=BASE_URL, transport=httpx.MockTransport(respond)
-        ) as client:
-            judge = LMStudio(client, MODEL)
-            await judge.connect()
-            yield judge
-
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("MEET_LM_STUDIO_MODEL", raising=False)
     monkeypatch.setattr(local_audio, "local_recognizer", recognizer)
-    monkeypatch.setattr(live, "lm_studio", studio)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     monkeypatch.setattr(live.shutil, "which", lambda name: "fixture")
-    monkeypatch.setattr(live.CodexSearch, "connect", AsyncMock())
-    find = AsyncMock(return_value=None if expected == "web-card" else card)
-    web_find = AsyncMock(return_value=WebCard(card.summary, "開催案内", "https://example.org/info"))
-    monkeypatch.setattr(live.WebSearch, "find", web_find)
-    monkeypatch.setattr(live.CodexSearch, "find", find)
+    monkeypatch.setattr(live, "check_login", AsyncMock())
+    find = AsyncMock(return_value=card)
+    monkeypatch.setattr(live.WebSearch, "find", find)
     project = Project("billing", "経理", ("/fixtures/billing",)) if expected == "card" else None
     read = AsyncMock(return_value=project)
     monkeypatch.setattr(server, "read_project", read)
@@ -241,26 +213,24 @@ def test_local_live_route(monkeypatch, tmp_path, decision, expected):
                 socket.send_bytes(speech)
                 for _ in range(SILENCE_FRAMES):
                     socket.send_bytes(bytes(FRAME_BYTES))
+                if expected == "card":
+                    assert socket.receive_json() == {"status": "running", "searching": True}
                 assert socket.receive_json() == {
-                    "status": "running" if expected in ("card", "web-card") else expected
+                    "status": "running" if expected == "card" else expected
                 }
-                if expected in ("card", "web-card"):
+                if expected == "card":
                     shown = socket.receive_json()["card"]
                     assert shown["summary"] == card.summary
-                    assert ("web" in shown) == (expected == "web-card")
+                    assert shown["url"] == card.url
 
     if project:
         read.assert_awaited_once_with(project.id)
     else:
         read.assert_not_awaited()
-    if expected in ("card", "web-card"):
-        find.assert_awaited_once_with("請求書の締切")
+    if expected == "card":
+        find.assert_awaited_once_with("富士山の標高")
     else:
         find.assert_not_awaited()
-    if expected == "web-card":
-        web_find.assert_awaited_once_with("請求書の締切")
-    else:
-        web_find.assert_not_awaited()
 
 
 def test_local_audio_keeps_latest_complete_turn():
@@ -268,7 +238,7 @@ def test_local_audio_keeps_latest_complete_turn():
 
     async def run():
         frame = b"\x00\x10" * (FRAME_BYTES // 2)
-        recognize = AsyncMock(return_value="切替は火曜で間違いない？")
+        recognize = AsyncMock(return_value="東京タワーの高さは何メートルですか？")
         audio = LocalAudio(recognize)
         await audio.append(frame)
         for _ in range(SILENCE_FRAMES):
@@ -283,12 +253,12 @@ def test_local_audio_keeps_latest_complete_turn():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("bad", [{"web": False}, {"topic": "検索語"}])
-def test_demo_rejects_client_messages_after_pairing(bad):
-    client = TestClient(server.create_app("fixture"))
-    with client.websocket_connect("/demo", headers=HEADERS) as socket:
-        socket.send_text("fixture")
-        assert socket.receive_json() == {"status": "running"}
-        socket.send_json(bad)
-        with pytest.raises(WebSocketDisconnect):
-            socket.receive_json()
+def test_rejects_injected_search_text():
+    from api.channel import receive
+
+    socket = AsyncMock()
+    socket.receive.return_value = {"type": "websocket.receive", "text": "検索語"}
+    audio = AsyncMock()
+    with pytest.raises(ValueError):
+        asyncio.run(receive(socket, audio))
+    audio.assert_not_awaited()
