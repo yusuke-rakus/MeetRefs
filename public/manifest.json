@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Meet Docs",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzPGii83cCVcGaRYWtAN2URSKIFNttThS+7ksuIu3zNb3nke/gsfJjtj1ErPF5zbfIw8PWnuspwcL8VhOi1k16aPj8l0lkG8SflQTjLfTKSPbhLCpYRTp+pPfgl/g57pcjnZQIFzjtFewyuuVwJdQIP+XHrqXw1ggyngnmhNlCsFIKnshfJ/meaVDgbiEu4lJVVCvHVltMzvFKAkGJk/oiRcqn4+b55C5xG6URrCFYBNT4NalytB5VYG1639M4JxvHhlrxauR5V3I2iqPhZ8Xzrckzjru9VUKeY8sYEjszAywmBipTOlDOzxbcwSgcC0uDyPQZ+JFtGfdAmCK6HPaLwIDAQAB",
+  "description": "会議で確認が必要なときに、決定の根拠と原文を表示します。",
+  "permissions": ["sidePanel", "activeTab", "tabCapture", "offscreen"],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8765"
+  },
+  "action": {
+    "default_title": "Meet Docs を開始",
+    "default_icon": {
+      "16": "icons/meet-16.png",
+      "32": "icons/meet-32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "icons": {
+    "16": "icons/meet-16.png",
+    "32": "icons/meet-32.png",
+    "48": "icons/meet-48.png",
+    "128": "icons/meet-128.png"
+  }
+}

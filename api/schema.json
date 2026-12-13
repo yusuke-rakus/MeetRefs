@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": { "type": "string" },
+    "source": { "type": "string" },
+    "url": { "type": "string" }
+  },
+  "required": ["summary", "source", "url"],
+  "additionalProperties": false
+}
