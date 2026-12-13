@@ -3,21 +3,16 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
   CircleAlert,
-  MessageSquareText,
-  Quote,
   FileText,
   Folder,
   Globe,
   LockKeyhole,
   Search,
   Play,
-  RotateCcw,
   Square,
 } from "lucide-react";
 import {
   active,
-  connect,
-  live,
   loadProjects,
   type Card,
   type Project,
@@ -30,8 +25,7 @@ const labels: Record<Status, string> = {
   idle: "待機中",
   selecting: "開始前",
   starting: "接続中",
-  running: live ? "会議音声を確認中" : "デモ再生中",
-  done: "デモ終了",
+  running: "会議音声を確認中",
   error: "接続エラー",
   disconnected: "未接続",
   projectUnavailable: "開始できません",
@@ -81,40 +75,20 @@ function AppIcon() {
 }
 
 function Evidence({ card }: { card: Card }) {
-  const slack = card.url.includes(".slack.com/");
-  const SourceIcon = slack ? MessageSquareText : FileText;
-  const provider = card.web
-    ? live
-      ? new URL(card.url).hostname
-      : "Web"
-    : slack
-      ? "Slack"
-      : "Google Drive";
   return (
     <article className="evidence">
       <h2>
-        {card.web ? (
-          <Globe size={16} />
-        ) : (
-          <Quote size={16} fill="currentColor" strokeWidth={1} />
-        )}
-        {card.web ? "Web検索の要約" : "会議の根拠"}
+        <Globe size={16} />
+        Web検索の回答
       </h2>
-      {card.web ? (
-        <p>{card.summary}</p>
-      ) : (
-        <blockquote>{card.summary}</blockquote>
-      )}
+      <p>{card.summary}</p>
       <a href={card.url} target="_blank" rel="noreferrer">
         <span className="file-icon">
-          <SourceIcon size={20} strokeWidth={1.8} />
+          <FileText size={20} strokeWidth={1.8} />
         </span>
         <span className="source">
           {card.source}
-          <small>
-            {provider}
-            {!live && " · デモ資料"}
-          </small>
+          <small>{new URL(card.url).hostname}</small>
         </span>
         <ArrowUpRight size={16} aria-label="新しいタブで開く" />
       </a>
@@ -136,11 +110,11 @@ function EmptyState({ running }: { running: boolean }) {
           <Search size={30} strokeWidth={2.5} />
         </span>
       </div>
-      <h2>{running ? "会話を確認中" : "会議の根拠"}</h2>
+      <h2>{running ? "会話を確認中" : "Web検索"}</h2>
       <p>
-        確認が必要な発言があると、
+        会議で質問が出ると、
         <br />
-        ここに根拠と原文リンクが表示されます。
+        回答と出典がここに表示されます。
       </p>
     </div>
   );
@@ -216,7 +190,6 @@ function ProjectPicker({
   );
 }
 
-let demo: ReturnType<typeof connect> | undefined;
 let port: chrome.runtime.Port | undefined;
 function Panel() {
   const [state, set] = useState<State>({
@@ -230,11 +203,7 @@ function Panel() {
       .getCurrent()
       .then((win) => channel.postMessage({ window: win.id }));
     channel.onMessage.addListener((message) => {
-      if (message.demo && !live) {
-        demo?.stop();
-        demo = connect(set);
-      }
-      if (message.state && live) {
+      if (message.state) {
         playing =
           active(message.state.status) || message.state.status === "selecting";
         set(message.state);
@@ -248,18 +217,11 @@ function Panel() {
     return () => {
       clearInterval(timer);
       channel.disconnect();
-      demo?.stop();
     };
   }, []);
   const { card, meetingId, projectName, status } = state;
   const running = active(status);
-  const action = () => {
-    if (live) return port?.postMessage({ stop: true });
-    if (running) demo?.stop();
-    else demo = connect(set);
-  };
   const problem = problems[status];
-  const ActionIcon = running ? Square : status === "done" ? RotateCcw : Play;
   return (
     <main className="panel" data-status={status}>
       <header className="toolbar">
@@ -269,19 +231,18 @@ function Panel() {
           <div role="status">
             <span className="indicator" />
             {labels[status]}
-            {!live && status !== "done" && status !== "running" && " · デモ"}
           </div>
         </div>
-        {live && !running && status !== "selecting" && (
+        {!running && status !== "selecting" && (
           <span className="hint">拡張アイコンで開始</span>
         )}
-        {(!live || running) && (
-          <button onClick={action} className={running ? "stop" : undefined}>
-            <ActionIcon
-              size={status === "done" ? 14 : 11}
-              fill={status === "done" ? "none" : "currentColor"}
-            />
-            {running ? "停止" : status === "done" ? "もう一度" : "デモを開始"}
+        {running && (
+          <button
+            onClick={() => port?.postMessage({ stop: true })}
+            className="stop"
+          >
+            <Square size={11} fill="currentColor" />
+            停止
           </button>
         )}
       </header>
@@ -313,9 +274,7 @@ function Panel() {
       </section>
       <footer>
         <LockKeyhole size={12} />
-        {live
-          ? "文字起こしと質問判定はこの Mac で処理し、確認語は Web 検索に送信します"
-          : "架空の会議を使用・外部送信なし"}
+        文字起こしと質問判定はこの Mac で処理し、検索語を Codex に送信します
       </footer>
     </main>
   );

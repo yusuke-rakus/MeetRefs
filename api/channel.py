@@ -7,13 +7,13 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 async def receive(
     ws: WebSocket,
-    audio: Callable[[bytes], Awaitable[None]] | None = None,
+    audio: Callable[[bytes], Awaitable[None]],
 ):
     while True:
         message = await ws.receive()
         if message["type"] == "websocket.disconnect":
             raise WebSocketDisconnect(message["code"])
-        if message.get("bytes") is not None and audio is not None:
+        if message.get("bytes") is not None:
             await audio(message["bytes"])
             continue
         raise ValueError("Unexpected WebSocket frame")

@@ -18,51 +18,24 @@ describe("meeting scope", () => {
     expect(leavesMeeting(room, { status: "loading" })).toBe(true);
   });
 });
-it("separates demo links from permitted provider links", () => {
-  const card = { summary: "火曜で確定", source: "決定", url: "memo.html" };
-  expect(validCard(card, false)).toBe(true);
-  expect(validCard(card, true)).toBe(false);
-  const url = "https://docs.google.com/document/d/abcdefghijk/edit";
-  expect(validCard({ ...card, url }, true)).toBe(true);
-  expect(validCard({ ...card, url }, false)).toBe(false);
-  const file = "https://drive.google.com/file/d/abcdefghijk/view";
-  expect(validCard({ ...card, url: file }, true)).toBe(true);
-  expect(validCard({ ...card, url, summary: "長".repeat(101) }, true)).toBe(
-    false,
-  );
-  for (const bad of [
-    "javascript:alert(1)",
-    file + "?next=example.org",
-    file.replace(".com/", ".com.evil/"),
-    file.replace("/view", "/edit"),
-    url + "?next=example.org",
-    url.replace(".com/", ".com.evil/"),
-    "https://a.slack.com@x.test/archives/C111111/p1111111111111111",
-  ])
-    expect(validCard({ ...card, url: bad }, true)).toBe(false);
-});
-
-it("accepts public HTTPS sources in live mode and the demo source in demo mode", () => {
+it("accepts public HTTPS sources and limits card text", () => {
   const card = {
-    summary: "星空フェスの開催日は8月24日です。",
-    source: "開催案内",
-    url: "https://events.example.org/guide",
-    web: true as const,
+    summary: "富士山の標高は3776メートルです。",
+    source: "山の標高",
+    url: "https://example.org/guide",
   };
-  expect(validCard(card, true)).toBe(true);
-  expect(validCard(card, false)).toBe(false);
-  expect(validCard({ ...card, web: undefined }, true)).toBe(false);
-  expect(validCard({ ...card, url: "web-demo.html" }, false)).toBe(true);
+  expect(validCard(card)).toBe(true);
+  expect(validCard({ ...card, summary: "長".repeat(101) })).toBe(false);
+  expect(validCard({ ...card, source: "" })).toBe(false);
   for (const url of [
-    "web-demo.html",
+    "relative.html",
     "https://localhost/",
     "https://127.0.0.1/",
     "http://events.example.org",
     "https://user@events.example.org/",
-    "https://docs.google.com/document/d/abc123456789/edit",
     "https://events.example.org\\@evil.com",
     "javascript:alert(1)",
   ]) {
-    expect(validCard({ ...card, url }, true)).toBe(false);
+    expect(validCard({ ...card, url })).toBe(false);
   }
 });

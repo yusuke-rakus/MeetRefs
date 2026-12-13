@@ -5,15 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from api.codex import Disconnected
-from api.demo import WEB_QUESTION
-from api.engine import Card, Session, WebCard, topics
+from api.engine import Card, Session
 from api.web import WebSearch, cited_card
 
-TOPIC = "星空フェスの開催日"
+TOPIC = "東京タワーの高さ"
 URL = "https://events.example.org/guide"
-SUMMARY = "星空フェスの開催日は8月24日です。"
-CARD = WebCard(SUMMARY, "開催案内", URL)
+SUMMARY = "東京タワーの高さは333メートルです。"
+CARD = Card(SUMMARY, "施設案内", URL)
 
 
 def event(kind, **fields):
@@ -41,13 +39,13 @@ def result(url=URL, summary=SUMMARY):
     return lines(events(url, summary))
 
 
-def test_only_one_confirmed_topic_to_separate_web_request(monkeypatch, tmp_path):
+def test_send_only_the_confirmed_topic_to_codex(monkeypatch, tmp_path):
     from api.web import INSTRUCTIONS
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-api-key")
     (tmp_path / "config.toml").write_text(
-        '[mcp_servers.slack]\nurl="http://127.0.0.1:9"\n[apps.extra]\nenabled=true\n'
+        '[mcp_servers.extra]\nurl="http://127.0.0.1:9"\n[apps.extra]\nenabled=true\n'
     )
     binary = tmp_path / "codex"
     output = result().decode()
@@ -62,24 +60,19 @@ assert args[:2] == ["--no-daemon", "exec"]
 assert 'web_search="live"' in args
 assert 'model_provider="openai"' in args
 assert 'features.apps=false' in args
-assert 'mcp_servers.slack.enabled=false' in args
+assert 'mcp_servers.extra.enabled=false' in args
 assert "--ephemeral" in args and "--output-schema" in args
 prompt = sys.stdin.read()
 assert prompt.startswith({INSTRUCTIONS!r})
 assert json.loads(prompt[{len(INSTRUCTIONS)}:]) == {{"topic": {TOPIC!r}}}
-assert "秘密" not in prompt
 print({output!r})
 """)
     binary.chmod(0o700)
 
     async def run():
-        internal = AsyncMock()
-        internal.find.return_value = None
-        session = Session(internal, web_search=WebSearch(str(binary)), interval=0)
-        assert await session.accept("雑談です。") is None
-        assert await session.accept("秘密の打合せです。" + WEB_QUESTION) == CARD
-        assert await session.accept(WEB_QUESTION) is None
-        internal.find.assert_awaited_once_with(TOPIC)
+        session = Session(WebSearch(str(binary)), interval=0)
+        assert await session.accept_topic(TOPIC) == CARD
+        assert await session.accept_topic(TOPIC) is None
 
     asyncio.run(run())
 
@@ -107,9 +100,7 @@ def test_citation_must_be_verified():
         "https://127.0.0.1:8765/",
         "https://[::1]/",
         "https://xn--a.org/",
-        "https://internal.local/memo",
-        "https://team.slack.com/archives/C123456/p1234567890123456",
-        "https://docs.google.com/document/d/abc123_example/edit",
+        "https://internal.local/path",
         "https://events.example.org\\@attacker.org",
         "https://events.example.org\n/path",
     ],
@@ -121,7 +112,7 @@ def test_bad_web_links_even_when_cited(url):
 @pytest.mark.parametrize(
     "summary",
     [
-        "開催日の情報はありません。",
+        "高さの情報はありません。",
         TOPIC + "は未定です。",
         TOPIC + "長" * 100,
         TOPIC + "は確認できません。",
@@ -133,8 +124,7 @@ def test_not_a_web_answer(summary):
 
 def test_session_cancellation_cancels_web_search():
     async def run():
-        local, web = AsyncMock(), AsyncMock()
-        local.find.return_value = None
+        web = AsyncMock()
         started = asyncio.Event()
         cancelled = asyncio.Event()
 
@@ -147,8 +137,8 @@ def test_session_cancellation_cancels_web_search():
                 raise
 
         web.find.side_effect = late
-        session = Session(local, web_search=web)
-        lookup = asyncio.create_task(session.accept(WEB_QUESTION))
+        session = Session(web)
+        lookup = asyncio.create_task(session.accept_topic(TOPIC))
         await asyncio.wait_for(started.wait(), 1)
         lookup.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -159,41 +149,34 @@ def test_session_cancellation_cancels_web_search():
     asyncio.run(run())
 
 
-def test_internal_priority_and_no_public_fallback_on_cli_failure():
-    async def run():
-        local, web = AsyncMock(), AsyncMock()
-        web.find.return_value = CARD
-        internal = Card(
-            "切替は火曜で確定。",
-            "決定メモ",
-            "https://docs.google.com/document/d/abc123_example/edit",
-        )
-        local.find.return_value = internal
-        session = Session(local, web_search=web, interval=0)
-        assert await session.accept("切替って金曜だっけ？") == internal
-        local.find.side_effect = Disconnected
-        with pytest.raises(Disconnected):
-            await session.accept(WEB_QUESTION)
-
-    asyncio.run(run())
-
-
 def test_web_timeout_recovers():
     async def run():
-        local, web = AsyncMock(), AsyncMock()
-        local.find.return_value = None
+        web = AsyncMock()
 
         async def slow(topic):
             await asyncio.sleep(5)
 
         web.find.side_effect = slow
-        session = Session(local, web_search=web, interval=0, timeout=0.02)
+        session = Session(web, interval=0, timeout=0.02)
         with pytest.raises(TimeoutError):
-            await session.accept(WEB_QUESTION)
+            await session.accept_topic(TOPIC)
         assert not session.shown and not session.busy
 
     asyncio.run(run())
 
 
-def test_multiword_product():
-    assert list(topics("Google Meetの上限って何人？")) == ["Google Meetの上限"]
+@pytest.mark.parametrize("login_message", ["Not logged in", "Logged in using an API key"])
+def test_search_requires_chatgpt_login(monkeypatch, tmp_path, login_message):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    binary = tmp_path / "codex"
+    binary.write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:] == ["login", "status"]:
+    print({login_message!r})
+else:
+    open({str(tmp_path / "called")!r}, "w").close()
+""")
+    binary.chmod(0o700)
+    with pytest.raises(RuntimeError, match="Codex"):
+        asyncio.run(WebSearch(str(binary)).find(TOPIC))
+    assert not (tmp_path / "called").exists()

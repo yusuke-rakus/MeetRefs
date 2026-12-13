@@ -42,8 +42,7 @@ body {
 }
 h1,
 h2,
-p,
-blockquote {
+p {
   margin: 0;
 }
 .panel {
@@ -60,8 +59,7 @@ button,
 footer,
 .evidence h2,
 .evidence a,
-[role="alert"],
-.memo header {
+[role="alert"] {
   display: flex;
   align-items: center;
 }
@@ -316,16 +314,13 @@ button:active {
     inset 0 1px 2px var(--color-sky-200),
     0 3px 8px var(--shadow);
 }
-.evidence,
-.memo article {
+.evidence {
   border-radius: 18px;
   background: var(--surface);
   box-shadow:
     0 0 0 1px var(--shadow),
     0 2px 5px var(--shadow);
   overflow-wrap: anywhere;
-}
-.evidence {
   margin-top: 20px;
   padding: 18px 18px 8px;
 }
@@ -335,8 +330,7 @@ button:active {
   font-weight: 600;
   color: var(--accent);
 }
-.evidence > p,
-.evidence blockquote {
+.evidence > p {
   font-size: 17px;
   font-weight: 550;
   line-height: 1.65;
@@ -394,35 +388,6 @@ footer {
   gap: 5px;
   font-size: 11px;
   color: var(--secondary);
-}
-.memo {
-  max-width: 680px;
-  margin: clamp(24px, 8vh, 96px) auto;
-  padding: 0 var(--gutter);
-}
-.memo header {
-  gap: 10px;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  margin: 0 6px 14px;
-}
-.memo header span {
-  font-size: 12px;
-  color: var(--secondary);
-  font-weight: 450;
-}
-.memo article {
-  padding: clamp(24px, 6vw, 52px);
-}
-.memo h1 {
-  font-size: 24px;
-  letter-spacing: -0.035em;
-}
-.memo p {
-  font-size: 15px;
-  line-height: 1.8;
-  margin-top: 18px;
 }
 @media (max-width: 320px) {
   .toolbar {

@@ -1,13 +1,11 @@
 declare const __PAIR__: string;
-export const live = import.meta.env.MODE === "live";
-export type Card = { summary: string; source: string; url: string; web?: true };
+export type Card = { summary: string; source: string; url: string };
 export type Project = { id: string; name: string; roots: string[] };
 export type Status =
   | "idle"
   | "selecting"
   | "starting"
   | "running"
-  | "done"
   | "error"
   | "disconnected"
   | "projectUnavailable"
@@ -35,12 +33,12 @@ function publicLink(url: string) {
   } catch {
     return false;
   }
-  return !/(^|\.)(localhost|local|internal|lan|home|arpa|invalid|test|onion|slack\.com|docs\.google\.com|drive\.google\.com)$/.test(
+  return !/(^|\.)(localhost|local|internal|lan|home|arpa|invalid|test|onion)$/.test(
     host,
   );
 }
 
-export function validCard(c: Card, real: boolean) {
+export function validCard(c: Card) {
   if (
     typeof c?.summary !== "string" ||
     !c.summary.trim() ||
@@ -52,16 +50,7 @@ export function validCard(c: Card, real: boolean) {
     c.url.length > 2048
   )
     return false;
-  if (c.web === true)
-    return real ? publicLink(c.url) : c.url === "web-demo.html";
-  return (
-    c.web === undefined &&
-    (real
-      ? /^https:\/\/(?:docs\.google\.com\/document\/d\/[\w-]{10,}\/edit|drive\.google\.com\/file\/d\/[\w-]{10,}\/view|[a-z0-9][a-z0-9-]{0,62}\.slack\.com\/archives\/[CGD][A-Z0-9]{6,}\/p[0-9]{16})$/.test(
-          c.url,
-        )
-      : c.url === "memo.html")
-  );
+  return publicLink(c.url);
 }
 
 function pairedSocket(route: string, hello = __PAIR__) {
@@ -120,10 +109,8 @@ export function connect(
   projectId?: string | null,
 ) {
   const socket = pairedSocket(
-    live ? "live" : "demo",
-    live && projectId
-      ? JSON.stringify({ pair: __PAIR__, projectId })
-      : __PAIR__,
+    "live",
+    projectId ? JSON.stringify({ pair: __PAIR__, projectId }) : __PAIR__,
   );
   let state: State = { status: "starting" };
   let ended = false;
@@ -141,18 +128,13 @@ export function connect(
     try {
       const { status, card, projectName } = JSON.parse(data);
       if (card) {
-        if (!validCard(card, live)) return;
+        if (!validCard(card)) return;
         state = { ...state, card };
       } else if (status === "running" || status === "searchError") {
         clearTimeout(timer);
         state = { ...state, status };
-        if (live && typeof projectName === "string")
-          state.projectName = projectName;
-      } else if (
-        status === "done" ||
-        status === "disconnected" ||
-        status === "projectUnavailable"
-      )
+        if (typeof projectName === "string") state.projectName = projectName;
+      } else if (status === "disconnected" || status === "projectUnavailable")
         return finish(status);
       else return finish("error");
       onChange(state);

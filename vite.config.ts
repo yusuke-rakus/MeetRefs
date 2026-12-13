@@ -20,8 +20,6 @@ export default defineConfig({
       input: {
         panel: "index.html",
         worker: "src/worker.ts",
-        memo: "memo.html",
-        webDemo: "web-demo.html",
         offscreen: "offscreen.html",
       },
       output: { entryFileNames: "[name].js" },

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzPGii83cCVcGaRYWtAN2URSKIFNttThS+7ksuIu3zNb3nke/gsfJjtj1ErPF5zbfIw8PWnuspwcL8VhOi1k16aPj8l0lkG8SflQTjLfTKSPbhLCpYRTp+pPfgl/g57pcjnZQIFzjtFewyuuVwJdQIP+XHrqXw1ggyngnmhNlCsFIKnshfJ/meaVDgbiEu4lJVVCvHVltMzvFKAkGJk/oiRcqn4+b55C5xG6URrCFYBNT4NalytB5VYG1639M4JxvHhlrxauR5V3I2iqPhZ8Xzrckzjru9VUKeY8sYEjszAywmBipTOlDOzxbcwSgcC0uDyPQZ+JFtGfdAmCK6HPaLwIDAQAB",
-  "description": "会議で確認が必要なときに、決定の根拠と原文を表示します。",
+  "description": "Google Meet の質問を Web で調べ、回答と出典を表示します。",
   "permissions": ["sidePanel", "activeTab", "tabCapture", "offscreen"],
   "background": {
     "service_worker": "worker.js",

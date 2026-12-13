@@ -1,7 +1,7 @@
-import { connect, live, type State } from "./session";
+import { connect, type State } from "./session";
 let started = false;
 chrome.runtime.onMessage.addListener((message) => {
-  if (!live || started || message.target !== "capture") return;
+  if (started || message.target !== "capture") return;
   started = true;
   void capture(message.id, message.streamId, message.projectId);
 });
