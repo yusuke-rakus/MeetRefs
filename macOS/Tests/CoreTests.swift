@@ -1,0 +1,165 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import MeetDocsCore
+
+@Test func audioMeterTracksInputVolume() {
+    #expect([Float]().withUnsafeBufferPointer(audioMeterLevel) == 0)
+    #expect([Float(0), 0].withUnsafeBufferPointer(audioMeterLevel) == 0)
+    #expect([Float(0.001), -0.001].withUnsafeBufferPointer(audioMeterLevel) == 0)
+    let quiet = [Float(0.01), -0.01].withUnsafeBufferPointer(audioMeterLevel)
+    let loud = [Float(0.1), -0.1].withUnsafeBufferPointer(audioMeterLevel)
+    #expect(0 < quiet && quiet < loud && loud < 1)
+    #expect([Float(1), -1].withUnsafeBufferPointer(audioMeterLevel) == 1)
+}
+
+@Test func questionDecisionChecksNormalizedSubstringAndTypes() throws {
+    #expect(try StudioSession.confirmedTopic(#"{"search":true,"topic":"ＩＳＯ 9001"}"#,
+                                           utterance: "ISO 9001の規格は何ですか？") == "ISO 9001")
+    #expect(try StudioSession.confirmedTopic(#"{"search":false,"topic":""}"#, utterance: "聞こえますか？") == nil)
+    for invalid in [
+        #"{"search":true,"topic":"別の製品"}"#,
+        #"{"search":true,"topic":"富士山。"}"#,
+        #"{"search":1,"topic":"富士山"}"#,
+        #"{"search":false,"search":true,"topic":"富士山"}"#,
+    ] {
+        #expect(throws: (any Error).self) {
+            try StudioSession.confirmedTopic(invalid, utterance: "富士山の標高は？")
+        }
+    }
+}
+
+@Test func citationsUseTheCurrentSearchResultAndRejectUnsafeLinks() throws {
+    let confirmed = "https://example.org/mountain"
+    let answer = try Citation.answer(topic: "富士山", raw: searchOutput(cited: confirmed, answer: confirmed))
+    #expect(answer.source == "検索結果のページ名")
+    #expect(answer.url.absoluteString == confirmed)
+    #expect(throws: SearchFailure.unverified) {
+        try Citation.answer(topic: "富士山", raw: searchOutput(cited: confirmed, answer: "https://example.org/other"))
+    }
+    for url in ["http://example.org", "https://example.org@localhost/a", "https://127.0.0.1",
+                "https://foo.internal", "https://example.org:7000", "https://example.org\\index"] {
+        #expect(Citation.publicURL(url) == nil)
+    }
+}
+
+@Test func failedAndUnfinishedTurnsDoNotShowAnswers() throws {
+    let url = "https://example.org/mountain"
+    for mode in ["error", "command_execution", "item.started"] {
+        #expect(throws: SearchFailure.invalid) {
+            try Citation.answer(topic: "富士山", raw: searchOutput(cited: url, answer: url, terminal: mode))
+        }
+    }
+}
+
+private func searchOutput(cited: String, answer: String, terminal: String = "turn.completed") throws -> Data {
+    let card = try JSONEncoder().encode(["summary": "富士山の標高は3776メートルです。", "url": answer, "source": "推測したページ名"])
+    let events: [[String: Any]] = [
+        ["type": "item.completed", "item": ["type": "web_search", "action": ["type": "search"],
+                                           "results": [["url": cited, "title": "検索結果のページ名"]]]],
+        ["type": "item.completed", "item": ["type": "agent_message", "text": String(decoding: card, as: UTF8.self)]],
+        terminal == "command_execution"
+            ? ["type": "item.completed", "item": ["type": "command_execution"]]
+            : ["type": terminal],
+    ]
+    return try events.reduce(into: Data()) { data, event in
+        data.append(try JSONSerialization.data(withJSONObject: event))
+        data.append(10)
+    }
+}
+
+private let fixtureAnswer = Answer(summary: "確認済み", source: "出典", url: URL(string: "https://example.org")!)
+
+@Test func sameQuestionSharesResultAndCachesWhileDifferentQuestionSearches() async throws {
+    let calls = InvocationList()
+    let search = MeetingSearch { topic, _ in
+        await calls.add(topic)
+        try await Task.sleep(for: .milliseconds(60))
+        return fixtureAnswer
+    }
+    var events = search.events.makeAsyncIterator()
+    let original = UUID(), duplicate = UUID(), cached = UUID(), separate = UUID()
+    await search.submit(original, question: "ＩＳＯ 9001 ですか？", topic: "ISO 9001")
+    await search.submit(duplicate, question: "ISO 9001 ですか。", topic: "ISO 9001")
+    for _ in 0..<4 {
+        _ = await events.next()
+    }
+    await search.submit(cached, question: "ISO 9001 ですか?", topic: "ISO 9001")
+    let first = await events.next()
+    guard case .progress(cached, .cached) = first else {
+        Issue.record("Expected a cache hit for the normalized question")
+        await search.stop()
+        return
+    }
+    _ = await events.next()
+    await search.submit(separate, question: "ISO 9001 の発行日は？", topic: "ISO 9001")
+    _ = await events.next()
+    _ = await events.next()
+    await search.stop()
+    #expect(await calls.topics == ["ISO 9001", "ISO 9001"])
+}
+
+@Test func stopCancelsRunningAndWaitingSearches() async {
+    let (started, signal) = AsyncStream<String>.makeStream()
+    let search = MeetingSearch { topic, _ in
+        signal.yield(topic)
+        try await Task.sleep(for: .seconds(60))
+        return fixtureAnswer
+    }
+    let first = UUID(), second = UUID(), waiting = UUID()
+    await search.submit(first, question: "富士山の標高は？", topic: "富士山")
+    await search.submit(second, question: "東京タワーの高さは？", topic: "東京タワー")
+    await search.submit(waiting, question: "日本の人口は？", topic: "日本の人口")
+    var startedEvents = started.makeAsyncIterator()
+    let startedTopics = await [startedEvents.next(), startedEvents.next()]
+    #expect(Set(startedTopics.compactMap { $0 }) == ["富士山", "東京タワー"])
+    await search.stop()
+    signal.finish()
+    #expect(await startedEvents.next() == nil)
+    var completed = Set<UUID>()
+    for await event in search.events {
+        if case let .finished(id, .failure(.stopped)) = event { completed.insert(id) }
+    }
+    #expect(completed == [first, second, waiting])
+}
+
+private actor InvocationList {
+    var topics: [String] = []
+    func add(_ topic: String) { topics.append(topic) }
+}
+
+@Test func subprocessDrainsStdoutAndCanReadLoginDiagnostics() async throws {
+    let result = try await inTemporaryDirectory { path in
+        try await runCommand("/bin/sh", ["-c", "printf 'test\n' >&2; pwd"], environment: [:],
+                             directory: path, mergeDiagnostics: true)
+    }
+    #expect(result.status == 0)
+    #expect(String(decoding: result.output, as: UTF8.self).contains("test\n"))
+    #expect(String(decoding: result.output, as: UTF8.self).contains("meet-docs-"))
+}
+
+@Test func subprocessDeadlineCancelsDescendants() async throws {
+    await #expect(throws: DeadlineExceeded.self) {
+        try await withDeadline(.milliseconds(100)) {
+            try await inTemporaryDirectory { path in
+                try await runCommand("/bin/sh", ["-c", "/bin/sleep 60 & wait"], environment: [:], directory: path)
+            }
+        }
+    }
+}
+
+@Test func captureAudioIsNormalizedBeforeCreatingSpeechInputs() throws {
+    let capturedFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1))
+    let speechFormat = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                                  channels: 1, interleaved: true))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: capturedFormat, frameCapacity: 2205))
+    buffer.frameLength = buffer.frameCapacity
+    let samples = try #require(buffer.floatChannelData?[0])
+    for frame in 0..<Int(buffer.frameLength) { samples[frame] = 0.25 }
+
+    var converter: AVAudioConverter?
+    let converted = try #require(convertPCM(buffer, to: speechFormat, using: &converter))
+    #expect(converted.format == speechFormat)
+    #expect(converted.frameLength >= 1550 && converted.frameLength <= 1616)
+    #expect(converted.int16ChannelData?[0][400] ?? 0 > 0)
+}
