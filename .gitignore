@@ -1,12 +1,3 @@
-.venv/
-.tmp/
-dist/
-node_modules/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-.env*
-.playwright-cli/
-output/
-.pnpm-store/
+.build/
 .local/
+.env*

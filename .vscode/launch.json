@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:meet-docs}",
+            "name": "Debug MeetDocs",
+            "target": "MeetDocs",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug MeetDocs"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:meet-docs}",
+            "name": "Release MeetDocs",
+            "target": "MeetDocs",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release MeetDocs"
+        }
+    ]
+}
