@@ -5,30 +5,6 @@ import Observation
 import Security
 import Speech
 
-struct QuestionRow: Identifiable {
-    let id = UUID()
-    let text: String
-    let detectedAt: ContinuousClock.Instant
-    let transcriptionMS: Int?
-    let judgementMS: Int
-    var stage: SearchStage?
-    var stageSince: ContinuousClock.Instant?
-    var timings: [(stage: SearchStage, milliseconds: Int)] = []
-    var result: Result<Answer, SearchFailure>?
-    var totalMS: Int?
-
-    mutating func advance(to next: SearchStage?, now: ContinuousClock.Instant) {
-        if let stage, let stageSince { timings.append((stage, milliseconds(stageSince.duration(to: now)))) }
-        stage = next
-        stageSince = next == nil ? nil : now
-    }
-}
-
-func milliseconds(_ duration: Duration) -> Int {
-    let parts = duration.components
-    return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
-}
-
 @MainActor
 enum StudioToken {
     private static let query: [String: Any] = [
@@ -82,7 +58,28 @@ final class Meeting {
     var browserID: pid_t?
     var projects: [CodexProject] = []
     var projectID = ""
-    var projectName: String?
+    private(set) var current = MeetingRecord()
+    let history = HistoryStore()
+    private(set) var saveFailed = false
+
+    private func saveHistory() {
+        do {
+            try history.save(current)
+            saveFailed = false
+        } catch {
+            saveFailed = true
+        }
+    }
+
+    func deleteHistory(_ id: UUID) throws {
+        guard id != current.id || !busy else { return }
+        try history.remove(id)
+        if id == current.id {
+            current = MeetingRecord()
+            saveFailed = false
+        }
+    }
+
     var projectIssue = false
     var phase: Phase = .idle
     var status = ""
@@ -91,7 +88,6 @@ final class Meeting {
     var microphone = false
     var microphoneBusy = false
     var microphoneProblem = false
-    var questions: [QuestionRow] = []
     var loadingProjects = false
     let audioMeter = AudioMeter()
 
@@ -144,8 +140,8 @@ final class Meeting {
         microphone = false
         microphoneProblem = false
         audioMeter.reset()
-        questions.removeAll()
-        projectName = projects.first(where: { $0.id == projectID })?.name
+        current = MeetingRecord(projectName: projects.first(where: { $0.id == projectID })?.name)
+        saveFailed = false
         startedAt = nil
         meetingTask = Task { await run(browser: browser) }
     }
@@ -280,7 +276,8 @@ final class Meeting {
                         status = "音声取得中"
                         let row = QuestionRow(text: text, detectedAt: judging, transcriptionMS: transcriptionMS,
                                               judgementMS: milliseconds(judging.duration(to: clock.now)))
-                        questions.append(row)
+                        current.questions.append(row)
+                        saveHistory()
                         await search.submit(row.id, question: text, topic: topic)
                     } else {
                         status = "音声取得中"
@@ -360,15 +357,13 @@ final class Meeting {
         let now = clock.now
         switch event {
         case let .progress(id, stage):
-            if let index = questions.firstIndex(where: { $0.id == id }) {
-                questions[index].advance(to: stage, now: now)
+            if let index = current.questions.firstIndex(where: { $0.id == id }) {
+                current.questions[index].advance(to: stage, now: now)
             }
         case let .finished(id, result):
-            if let index = questions.firstIndex(where: { $0.id == id }) {
-                questions[index].advance(to: nil, now: now)
-                questions[index].result = result
-                questions[index].totalMS = milliseconds(questions[index].detectedAt.duration(to: now))
-                    + (questions[index].transcriptionMS ?? 0)
+            if let index = current.questions.firstIndex(where: { $0.id == id }) {
+                current.questions[index].finish(result, now: now)
+                saveHistory()
             }
         }
     }

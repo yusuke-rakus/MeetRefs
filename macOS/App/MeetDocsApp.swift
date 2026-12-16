@@ -45,6 +45,7 @@ private struct MeetingView: View {
     @Bindable var meeting: Meeting
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var showingHistory = false
     @FocusState private var focusedRow: UUID?
 
     var body: some View {
@@ -55,7 +56,12 @@ private struct MeetingView: View {
             Divider()
             history
         }
+        .sheet(isPresented: $showingHistory) { HistoryView(meeting: meeting) }
         .toolbar {
+            ToolbarItem {
+                Button("履歴", systemImage: "clock.arrow.circlepath") { showingHistory = true }
+                    .help("質問履歴を開く")
+            }
             ToolbarItem(placement: .primaryAction) {
                 SettingsLink {
                     Label("設定", systemImage: "gearshape")
@@ -143,7 +149,7 @@ private struct MeetingView: View {
                 }
                 if meeting.phase == .starting || meeting.phase == .stopping {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
-                } else if meeting.phase == .running, !meeting.questions.isEmpty {
+                } else if meeting.phase == .running, !meeting.current.questions.isEmpty {
                     AudioWaveform(meter: meeting.audioMeter, height: 16, barWidth: 2, spacing: 1)
                 }
                 if meeting.phase != .idle {
@@ -152,6 +158,10 @@ private struct MeetingView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if meeting.saveFailed {
+                Text("履歴を保存できませんでした。再開や終了の前に必要な回答をコピーしてください。")
+                    .font(.caption)
             }
             if let problem = meeting.problem {
                 Label(problem, systemImage: "exclamationmark.circle")
@@ -166,19 +176,25 @@ private struct MeetingView: View {
         }
     }
 
+    private struct ScrollTarget: Equatable {
+        let id: UUID
+        let finished: Bool
+    }
+
     private var history: some View {
         Group {
-            if meeting.questions.isEmpty {
+            if meeting.current.questions.isEmpty {
                 MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter)
             } else {
                 ScrollViewReader { scroll in
+                    let latest = meeting.current.questions.last
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            if let name = meeting.projectName {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            if let name = meeting.current.projectName {
                                 Label(name, systemImage: "folder")
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
-                            ForEach(meeting.questions) { row in
+                            ForEach(meeting.current.questions) { row in
                                 QuestionCard(row: row)
                                     .id(row.id)
                                     .focused($focusedRow, equals: row.id)
@@ -186,10 +202,10 @@ private struct MeetingView: View {
                         }
                         .padding(18)
                     }
-                    .onChange(of: meeting.questions.last?.id) { _, latest in
-                        guard let latest, focusedRow == nil else { return }
+                    .onChange(of: latest.map { ScrollTarget(id: $0.id, finished: $0.result != nil) }) { _, target in
+                        guard let target, focusedRow == nil else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            scroll.scrollTo(latest, anchor: .bottom)
+                            scroll.scrollTo(target.id, anchor: .bottom)
                         }
                     }
                 }
@@ -203,48 +219,119 @@ private struct MeetingView: View {
     }
 }
 
+private struct HistoryView: View {
+    let meeting: Meeting
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var records: [MeetingRecord] = []
+    @ViewState private var selection: UUID?
+    @ViewState private var problem: String?
+    @ViewState private var deleting = false
+
+    private var selected: MeetingRecord? {
+        if selection == meeting.current.id { return meeting.current }
+        return records.first { $0.id == selection }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("質問履歴").font(.headline)
+                Spacer()
+                Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding()
+            if let problem { Text(problem).foregroundStyle(.secondary).padding(.horizontal) }
+            if let selected {
+                HStack {
+                    Picker("会議", selection: $selection) {
+                        ForEach(records) { record in
+                            Text(record.started.formatted(date: .numeric, time: .standard)
+                                 + (record.projectName.map { " ・ " + $0 } ?? ""))
+                                .tag(Optional(record.id))
+                        }
+                    }
+                    .labelsHidden()
+                    Button("削除", systemImage: "trash", role: .destructive) { deleting = true }
+                        .labelStyle(.iconOnly)
+                        .disabled(meeting.busy && selected.id == meeting.current.id)
+                        .alert("この会議の履歴を削除しますか？", isPresented: $deleting) {
+                            Button("キャンセル", role: .cancel) {}
+                            Button("削除", role: .destructive) {
+                                do {
+                                    try meeting.deleteHistory(selected.id)
+                                    records.removeAll { $0.id == selected.id }
+                                    selection = records.first?.id
+                                } catch { problem = "履歴を削除できませんでした。" }
+                            }
+                        }
+                }
+                .padding([.horizontal, .bottom])
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 22) {
+                        ForEach(selected.questions) { QuestionCard(row: $0) }
+                    }
+                    .padding()
+                }
+                .id(selected.id)
+                .background(.quaternary.opacity(0.20))
+            } else {
+                ContentUnavailableView("履歴はありません", systemImage: "clock")
+            }
+        }
+        .frame(width: 500, height: 500)
+        .task {
+            do {
+                let store = meeting.history
+                let loaded = try await Task.detached { try store.load() }.value
+                records = loaded.records
+                selection = records.first?.id
+                if loaded.unreadable > 0 { problem = "読み込めない履歴が \(loaded.unreadable) 件あります。" }
+            } catch { problem = "履歴を読み込めませんでした。" }
+        }
+    }
+}
+
 private struct QuestionCard: View {
     let row: QuestionRow
     @ViewState private var copied = false
+    @ViewState private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(row.text)
-                .font(.headline)
-                .textSelection(.enabled)
-                .accessibilityAddTraits(.isHeader)
-            if let result = row.result {
-                switch result {
-                case let .success(answer):
-                    Text(answer.summary).textSelection(.enabled)
-                    HStack {
-                        Link(destination: answer.url) {
-                            Label(answer.source, systemImage: "arrow.up.right")
-                        }
-                        Spacer()
-                        Button(copied ? "コピーしました" : "コピー") {
-                            let clipboard = NSPasteboard.general
-                            clipboard.clearContents()
-                            copied = clipboard.setString(
-                                "\(answer.summary)\n\(answer.source)\n\(answer.url.absoluteString)", forType: .string
-                            )
-                        }
-                        .controlSize(.small)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text("質問").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(row.text)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .background(Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 14))
+            }
+            .padding(.leading, 32)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("回答").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                response
+                    .padding(12)
+                    .background(.background, in: .rect(cornerRadius: 14))
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Text("処理詳細")
                     }
-                case let .failure(reason):
-                    Text(reason.message).foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text(row.stage?.label ?? "検索待ち")
-                }
-                .font(.callout)
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "展開中" : "折りたたみ中")
+                .font(.caption)
                 .foregroundStyle(.secondary)
             }
+            .padding(.trailing, 32)
 
-            DisclosureGroup("処理詳細") {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+            if expanded {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                     if let time = row.transcriptionMS { timing("発話終了から文字起こし", time) }
                     timing("質問判定", row.judgementMS)
                     ForEach(Array(row.timings.enumerated()), id: \.offset) { _, entry in
@@ -253,16 +340,47 @@ private struct QuestionCard: View {
                     if let time = row.totalMS { timing("合計", time) }
                     GridRow { Text("質問 ID"); Text(row.id.uuidString).textSelection(.enabled) }
                 }
-                .padding(.top, 5)
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
             }
-            .font(.caption)
+        }
+    }
+
+    @ViewBuilder private var response: some View {
+        switch row.result {
+        case let .success(answer):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(answer.summary).textSelection(.enabled)
+                HStack {
+                    if let source = answer.source {
+                        Link(destination: source.url) {
+                            Label(source.title, systemImage: "arrow.up.right")
+                        }
+                    } else {
+                        Text("Web 検索なし").foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button(copied ? "コピーしました" : "コピー") {
+                        let clipboard = NSPasteboard.general
+                        clipboard.clearContents()
+                        copied = clipboard.setString(answer.copyText, forType: .string)
+                    }
+                    .fixedSize()
+                    .controlSize(.small)
+                }
+                .font(.caption)
+            }
+        case let .failure(reason):
+            Text(reason.message).foregroundStyle(.secondary)
+        case nil:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text(row.stage?.label ?? SearchStage.queued.label)
+            }
+            .font(.callout)
             .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary, lineWidth: 1) }
     }
 
     private func timing(_ label: String, _ time: Int) -> some View {

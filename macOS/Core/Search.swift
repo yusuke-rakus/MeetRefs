@@ -1,39 +1,48 @@
 import Foundation
 
-public struct Answer: Equatable, Sendable {
+public struct Answer: Equatable, Sendable, Codable {
+    public struct Source: Equatable, Sendable, Codable {
+        public let title: String
+        public let url: URL
+    }
+
     public let summary: String
-    public let source: String
-    public let url: URL
+    public let source: Source?
+
+    public var copyText: String {
+        guard let source else { return summary }
+        return [summary, source.title, source.url.absoluteString].joined(separator: "\n")
+    }
 }
 
-public enum SearchFailure: String, Error, Sendable {
+public enum SearchFailure: String, Error, Sendable, Codable {
     case stopped, timeout, limit, network, noAnswer, unverified, invalid, unavailable, login
 
     public var message: String {
         switch self {
         case .stopped: "会議を停止しました"
-        case .timeout: "検索が時間切れになりました"
+        case .timeout: "回答が時間切れになりました"
         case .limit: "Codex の利用上限に達しました"
-        case .network: "Web 検索に接続できませんでした"
-        case .noAnswer: "公開情報から回答を確認できませんでした"
+        case .network: "Codex に接続できませんでした"
+        case .noAnswer: "回答を生成できませんでした"
         case .unverified: "回答の出典を確認できませんでした"
-        case .invalid: "検索結果を検証できませんでした"
-        case .unavailable: "Codex Web 検索を利用できませんでした"
+        case .invalid: "回答を検証できませんでした"
+        case .unavailable: "Codex を利用できませんでした"
         case .login: "Codex CLI に ChatGPT でログインしてください"
         }
     }
 }
 
-public enum SearchStage: String, CaseIterable, Sendable {
+public enum SearchStage: String, CaseIterable, Sendable, Codable {
     case queued, login, searching, verify, shared, cached
     public var label: String {
         switch self {
-        case .queued: "検索待ち"
+        case .queued: "回答待ち"
         case .login: "ログイン確認"
-        case .searching: "Web を検索中"
-        case .verify: "出典を検証中"
-        case .shared: "同じ質問の検索結果を待機中"
-        case .cached: "確認済みの回答を再利用"
+        case .searching: "Codex が回答を作成中"
+        case .verify: "回答を検証中"
+        case .shared: "同じ質問の回答を待機中"
+        case .cached: "直近の回答を再利用"
         }
     }
 }
@@ -225,6 +234,7 @@ enum Citation {
 
     static func answer(topic: String, raw: Data) throws -> Answer {
         var sources: [String: String] = [:]
+        var usedWeb = false
         var searched = false
         var completed = false
         var lastMessage: String?
@@ -233,13 +243,14 @@ enum Citation {
             guard let type = event["type"] as? String,
                   !completed, type != "error", type != "turn.failed" else { throw SearchFailure.invalid }
             if type == "turn.completed" { completed = true }
-            guard type == "item.completed", let item = event["item"] as? [String: Any],
+            guard let item = event["item"] as? [String: Any],
                   let itemType = item["type"] as? String else { continue }
+            if itemType == "web_search" { usedWeb = true }
+            guard type == "item.completed" else { continue }
             switch itemType {
             case "agent_message": lastMessage = item["text"] as? String
             case "web_search":
-                let action = item["action"] as? [String: Any]
-                if action?["type"] as? String == "search" { searched = true }
+                if let action = item["action"] as? [String: Any], action["type"] as? String == "search" { searched = true }
                 for result in item["results"] as? [[String: Any]] ?? [] {
                     if (result["error"] == nil || result["error"] is NSNull),
                        let url = result["url"] as? String, publicURL(url) != nil,
@@ -254,7 +265,7 @@ enum Citation {
             default: break
             }
         }
-        guard searched, completed, let lastMessage, lastMessage.utf8.count <= 4096 else {
+        guard completed, let lastMessage, lastMessage.utf8.count <= 4096 else {
             throw SearchFailure.invalid
         }
         let card = try UniqueJSON.object(Data(lastMessage.utf8))
@@ -263,13 +274,17 @@ enum Citation {
             throw SearchFailure.invalid
         }
         if summary.isEmpty, claimedTitle.isEmpty, rawURL.isEmpty { throw SearchFailure.noAnswer }
-        guard let source = sources[rawURL], let url = publicURL(rawURL) else { throw SearchFailure.unverified }
         guard (1...100).contains(summary.unicodeScalars.count), printable(summary),
               matches(summary, "[ぁ-んァ-ヶ一-龥]"),
               normalized(summary).range(of: topic, options: [.caseInsensitive, .literal]) != nil,
               !matches(summary, #"未定|未確定|該当なし|不明|確認できません|https?://|[<>\[\]]"#) else {
             throw SearchFailure.invalid
         }
-        return Answer(summary: summary, source: String(source.prefix(80)), url: url)
+        if !usedWeb, claimedTitle.isEmpty, rawURL.isEmpty {
+            return Answer(summary: summary, source: nil)
+        }
+        guard searched, !claimedTitle.isEmpty, let source = sources[rawURL],
+              let url = publicURL(rawURL) else { throw SearchFailure.unverified }
+        return Answer(summary: summary, source: .init(title: String(source.prefix(80)), url: url))
     }
 }

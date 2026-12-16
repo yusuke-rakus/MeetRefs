@@ -89,8 +89,9 @@ public actor StudioSession {
     private var identifier: String?
 
     private static let instructions = """
-    会議の発言から、公開Web検索で答えを確認できる具体的な質問を判定する。
-    一般に公開されている事実、用語、製品仕様、日程などの質問なら search を true にする。
+    会議の発言から、一般知識や公開情報で答えられる具体的な質問を判定する。
+    事実、用語、仕組み、製品仕様、日程などの質問なら search を true にする。
+    search は回答対象かどうかを示す。Web検索が必要かは判定しない。
     その場合、対象と知りたい内容が分かる名詞句を発言からそのまま topic に抜き出す。
     topic は2〜32文字。助詞・疑問表現・答えの候補を付けず、言い換えや翻訳をしない。
     挨拶、接続確認、提案、個人情報や非公開の話題、対象が特定できない質問は search を false、topic を空にする。
