@@ -11,7 +11,7 @@ struct MeetingStandby: View {
                 AudioWaveform(meter: meter, height: 76, barWidth: 6, spacing: 4)
                     .frame(height: 110)
                 heading("質問を待っています")
-                detail("質問を検知すると、ここに回答と出典を表示します。")
+                detail("質問を検知すると、ここに回答を表示します。")
             } else {
                 StandbyIllustration()
                 if phase == .idle {

@@ -50,8 +50,12 @@ done
 iconutil -c icns "$stage/MeetDocs.iconset" -o "$app/Contents/Resources/MeetDocs.icns"
 
 plutil -lint "$app/Contents/Info.plist" >/dev/null
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict "$app"
 target="$parent/Meet Docs.app"
+if [[ "$action" == install ]]; then
+  bash macOS/sign.sh "$app" "$target"
+else
+  codesign --force --sign - --timestamp=none "$app"
+  codesign --verify --strict "$app"
+fi
 swift macOS/install.swift "$action" "$app" "$target"
 printf '%s\n' "$target"

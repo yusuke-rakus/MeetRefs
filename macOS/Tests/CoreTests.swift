@@ -32,8 +32,8 @@ import Testing
 @Test func citationsUseTheCurrentSearchResultAndRejectUnsafeLinks() throws {
     let confirmed = "https://example.org/mountain"
     let answer = try Citation.answer(topic: "富士山", raw: searchOutput(cited: confirmed, answer: confirmed))
-    #expect(answer.source == "検索結果のページ名")
-    #expect(answer.url.absoluteString == confirmed)
+    #expect(answer.source?.title == "検索結果のページ名")
+    #expect(answer.source?.url.absoluteString == confirmed)
     #expect(throws: SearchFailure.unverified) {
         try Citation.answer(topic: "富士山", raw: searchOutput(cited: confirmed, answer: "https://example.org/other"))
     }
@@ -68,7 +68,7 @@ private func searchOutput(cited: String, answer: String, terminal: String = "tur
     }
 }
 
-private let fixtureAnswer = Answer(summary: "確認済み", source: "出典", url: URL(string: "https://example.org")!)
+private let fixtureAnswer = Answer(summary: "確認済み", source: .init(title: "出典", url: URL(string: "https://example.org")!))
 
 @Test func sameQuestionSharesResultAndCachesWhileDifferentQuestionSearches() async throws {
     let calls = InvocationList()
@@ -162,4 +162,61 @@ private actor InvocationList {
     #expect(converted.format == speechFormat)
     #expect(converted.frameLength >= 1550 && converted.frameLength <= 1616)
     #expect(converted.int16ChannelData?[0][400] ?? 0 > 0)
+}
+
+@Test func directAnswerRequiresNoWebActivityOrClaimedSource() throws {
+    func output(_ title: String = "", _ url: String = "", web: Bool = false, summary: String = "光合成は光を使う反応です。") throws -> Data {
+        let card = try JSONEncoder().encode(["summary": summary, "source": title, "url": url])
+        var events: [[String: Any]] = []
+        if web { events.append(["type": "item.completed", "item": ["type": "web_search"]]) }
+        events.append(["type": "item.completed", "item": ["type": "agent_message", "text": String(decoding: card, as: UTF8.self)]])
+        events.append(["type": "turn.completed"])
+        return try events.reduce(into: Data()) { data, event in
+            data.append(try JSONSerialization.data(withJSONObject: event))
+            data.append(10)
+        }
+    }
+    let direct = try Citation.answer(topic: "光合成", raw: output())
+    #expect(direct.source == nil)
+    #expect(direct.copyText == direct.summary)
+    #expect(fixtureAnswer.copyText == "確認済み\n出典\nhttps://example.org")
+    for raw in try [output("推測"), output("", "https://example.org"), output(web: true)] {
+        #expect(throws: SearchFailure.unverified) { try Citation.answer(topic: "光合成", raw: raw) }
+    }
+    #expect(throws: SearchFailure.invalid) { try Citation.answer(topic: "東京", raw: output()) }
+    #expect(throws: SearchFailure.noAnswer) { try Citation.answer(topic: "東京", raw: output(summary: "")) }
+}
+
+@Test func historyRestoresMeetingsAndIsolatesDamagedFiles() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = HistoryStore(directory: folder)
+    #expect(try store.load().records.isEmpty)
+    var first = MeetingRecord(projectName: "例")
+    try store.save(first)
+    #expect(try store.load().records.isEmpty)
+    let start = ContinuousClock.now
+    first.questions.append(QuestionRow(text: "質問", detectedAt: start, transcriptionMS: 20, judgementMS: 10))
+    try store.save(first)
+    first.questions[0].advance(to: .searching, now: start)
+    first.questions[0].finish(.success(fixtureAnswer), now: start + .milliseconds(60))
+    try store.save(first)
+    var second = MeetingRecord()
+    second.questions.append(QuestionRow(text: "中断", detectedAt: start, transcriptionMS: nil, judgementMS: 15))
+    try store.save(second)
+    try Data("broken".utf8).write(to: folder.appending(path: "broken.json"))
+    let loaded = try HistoryStore(directory: folder).load()
+    #expect(loaded.unreadable == 1)
+    #expect(loaded.records.map(\.id) == [second.id, first.id])
+    let saved = try #require(loaded.records.last)
+    #expect(saved.projectName == "例")
+    let row = try #require(saved.questions.first)
+    #expect(row.text == "質問")
+    #expect(row.totalMS == 80)
+    #expect(row.timings.first?.milliseconds == 60)
+    guard case .success(let answer) = row.result, case .failure(.stopped) = loaded.records.first?.questions.first?.result
+    else { Issue.record("Unexpected restored outcome"); return }
+    #expect(answer == fixtureAnswer)
+    try store.remove(first.id)
+    #expect(try store.load().records.map(\.id) == [second.id])
 }
