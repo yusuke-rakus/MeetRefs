@@ -206,14 +206,14 @@ private actor InvocationList {
     #expect(throws: SearchFailure.noAnswer) { try Citation.answer(topic: "東京", raw: output(summary: "")) }
 }
 
-@Test func historyRestoresMeetingsAndIsolatesDamagedFiles() throws {
+@Test func historyRestoresMeetingsAndUpdatesIndividualQuestions() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = HistoryStore(directory: folder)
-    #expect(try store.load().records.isEmpty)
+    #expect(try store.meetings().isEmpty)
     var first = MeetingRecord(projectName: "例")
     try store.save(first)
-    #expect(try store.load().records.isEmpty)
+    #expect(try store.meetings().isEmpty)
     let start = ContinuousClock.now
     first.questions.append(QuestionRow(text: "質問", detectedAt: start, transcriptionMS: 20, judgementMS: 10))
     try store.save(first)
@@ -223,19 +223,26 @@ private actor InvocationList {
     var second = MeetingRecord()
     second.questions.append(QuestionRow(text: "中断", detectedAt: start, transcriptionMS: nil, judgementMS: 15))
     try store.save(second)
-    try Data("broken".utf8).write(to: folder.appending(path: "broken.json"))
-    let loaded = try HistoryStore(directory: folder).load()
-    #expect(loaded.unreadable == 1)
-    #expect(loaded.records.map(\.id) == [second.id, first.id])
-    let saved = try #require(loaded.records.last)
-    #expect(saved.projectName == "例")
-    let row = try #require(saved.questions.first)
+    var failed = QuestionRow(text: "失敗", detectedAt: start, transcriptionMS: nil, judgementMS: 1)
+    failed.finish(.failure(.timeout), now: start)
+    first.questions.append(failed)
+    try store.save(first, changedIndex: 1)
+    let reopened = HistoryStore(directory: folder)
+    let loaded = try reopened.meetings()
+    #expect(loaded.map(\.id) == [second.id, first.id])
+    #expect(loaded.last?.projectName == "例")
+    let questions = try reopened.questions(for: first.id)
+    #expect(questions.map(\.id) == first.questions.map(\.id))
+    let interrupted = try reopened.questions(for: second.id)
+    let row = try #require(questions.first)
     #expect(row.text == "質問")
     #expect(row.totalMS == 80)
     #expect(row.timings.first?.milliseconds == 60)
-    guard case .success(let answer) = row.result, case .failure(.stopped) = loaded.records.first?.questions.first?.result
+    guard case .success(let answer) = row.result, case .failure(.stopped) = interrupted.first?.result,
+          case .failure(.timeout) = questions.last?.result
     else { Issue.record("Unexpected restored outcome"); return }
     #expect(answer == fixtureAnswer)
     try store.remove(first.id)
-    #expect(try store.load().records.map(\.id) == [second.id])
+    #expect(try reopened.questions(for: first.id).isEmpty)
+    #expect(try store.meetings().map(\.id) == [second.id])
 }
