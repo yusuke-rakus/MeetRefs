@@ -14,18 +14,37 @@ import Testing
 }
 
 @Test func questionDecisionChecksNormalizedSubstringAndTypes() throws {
-    #expect(try StudioSession.confirmedTopic(#"{"search":true,"topic":"ＩＳＯ 9001"}"#,
-                                           utterance: "ISO 9001の規格は何ですか？") == "ISO 9001")
-    #expect(try StudioSession.confirmedTopic(#"{"search":false,"topic":""}"#, utterance: "聞こえますか？") == nil)
+    let direct = #"{"search":true,"topic":"ＩＳＯ 9001","question":"ISO 9001の規格は何ですか？","evidence":""}"#
+    let result = try QuestionDecision.confirmedQuestion(direct, utterance: "それで。ISO 9001の規格は何ですか？次は")
+    #expect(result == .direct(text: "ISO 9001の規格は何ですか？", topic: "ISO 9001"))
+    let skipped = #"{"search":false,"topic":"","question":"","evidence":""}"#
+    #expect(try QuestionDecision.confirmedQuestion(skipped, utterance: "聞こえますか？") == nil)
     for invalid in [
-        #"{"search":true,"topic":"別の製品"}"#,
-        #"{"search":true,"topic":"富士山。"}"#,
-        #"{"search":1,"topic":"富士山"}"#,
-        #"{"search":false,"search":true,"topic":"富士山"}"#,
+        #"{"search":true,"topic":"別の製品","question":"富士山の標高は？","evidence":""}"#,
+        #"{"search":true,"topic":"富士山。","question":"富士山の標高は？","evidence":""}"#,
+        #"{"search":1,"topic":"富士山","question":"富士山の標高は？","evidence":""}"#,
+        #"{"search":false,"search":true,"topic":"富士山","question":"富士山の標高は？","evidence":""}"#,
+        #"{"search":true,"topic":"富士山","question":"富士山はどこ？","evidence":""}"#,
     ] {
         #expect(throws: (any Error).self) {
-            try StudioSession.confirmedTopic(invalid, utterance: "富士山の標高は？")
+            try QuestionDecision.confirmedQuestion(invalid, utterance: "富士山の標高は？")
         }
+    }
+}
+
+@Test func conditionalPlanUsesOnlyTheQuotedAction() throws {
+    let speech = "で今回なんですけど、まあの最悪とかそういう縛りではないんで、このナビ設定して一般道を優先にしてで、それで出てきたルートで行こうかなと思います。はいの国道 4号を出したらそれで行こうかなと思いますが。今はこれ有料流先になってますね。もうすぐ乗って直前まで降りない"
+    let decision = #"{"search":false,"topic":"","question":"国道4号が表示されたらどうする予定ですか？","evidence":"国道 4号を出したらそれで行こうかなと思います"}"#
+    let wholeTurn = #"{"search":true,"topic":"一般道","question":"\#(speech)","evidence":""}"#
+    #expect(throws: QuestionDecision.Invalid.self) {
+        try QuestionDecision.confirmedQuestion(wholeTurn, utterance: speech)
+    }
+    let result = try QuestionDecision.confirmedQuestion(decision, utterance: speech)
+    #expect(result == .inferred(text: "国道4号が表示されたらどうする予定ですか？",
+                                evidence: "国道 4号を出したらそれで行こうかなと思います"))
+    #expect(result?.cardText == "【推定】国道4号が表示されたらどうする予定ですか？")
+    #expect(throws: QuestionDecision.Invalid.self) {
+        try QuestionDecision.confirmedQuestion(decision, utterance: "今はこれ有料流先になってますね。")
     }
 }
 
