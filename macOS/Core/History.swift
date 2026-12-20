@@ -1,12 +1,13 @@
 import Foundation
+import SQLite3
 
-public struct QuestionRow: Identifiable, Codable, Sendable {
-    public struct Timing: Codable, Sendable {
+public struct QuestionRow: Identifiable, Sendable {
+    public struct Timing: Sendable {
         public let stage: SearchStage
         public let milliseconds: Int
     }
 
-    public enum Outcome: Codable, Sendable {
+    public enum Outcome: Sendable {
         case success(Answer)
         case failure(SearchFailure)
     }
@@ -21,10 +22,6 @@ public struct QuestionRow: Identifiable, Codable, Sendable {
     public private(set) var stage: SearchStage?
     private var stageSince: ContinuousClock.Instant?
     private var detectedAt: ContinuousClock.Instant?
-
-    private enum CodingKeys: CodingKey {
-        case id, text, transcriptionMS, judgementMS, timings, result, totalMS
-    }
 
     public init(text: String, detectedAt: ContinuousClock.Instant, transcriptionMS: Int?, judgementMS: Int) {
         id = UUID()
@@ -51,10 +48,36 @@ public struct QuestionRow: Identifiable, Codable, Sendable {
         if let detectedAt { totalMS = milliseconds(detectedAt.duration(to: now)) + (transcriptionMS ?? 0) }
     }
 
-    fileprivate mutating func restore() throws {
-        if result == nil { result = .failure(.stopped) }
-        if case .success(let answer) = result, let source = answer.source,
-           Citation.publicURL(source.url.absoluteString) == nil { throw SearchFailure.invalid }
+    fileprivate init(row: OpaquePointer) throws {
+        guard let id = SQLite.text(row, 0).flatMap(UUID.init(uuidString:)),
+              let text = SQLite.text(row, 1), let judgement = SQLite.integer(row, 3)
+        else { throw SQLite.Failure.invalidRecord }
+        self.id = id
+        self.text = text
+        transcriptionMS = SQLite.integer(row, 2)
+        judgementMS = judgement
+        totalMS = SQLite.integer(row, 4)
+        if let summary = SQLite.text(row, 5) {
+            var source: Answer.Source?
+            if let raw = SQLite.text(row, 7) {
+                guard let url = Citation.publicURL(raw), let title = SQLite.text(row, 6)
+                else { throw SQLite.Failure.invalidRecord }
+                source = Answer.Source(title: title, url: url)
+            }
+            result = .success(Answer(summary: summary, source: source))
+        } else if let raw = SQLite.text(row, 8) {
+            guard let failure = SearchFailure(rawValue: raw) else { throw SQLite.Failure.invalidRecord }
+            result = .failure(failure)
+        } else {
+            result = .failure(.stopped)
+        }
+    }
+
+    fileprivate mutating func appendTiming(from row: OpaquePointer) throws {
+        guard let raw = SQLite.text(row, 9) else { return }
+        guard let stage = SearchStage(rawValue: raw), let duration = SQLite.integer(row, 10)
+        else { throw SQLite.Failure.invalidRecord }
+        timings.append(Timing(stage: stage, milliseconds: duration))
     }
 }
 
@@ -63,15 +86,15 @@ public func milliseconds(_ duration: Duration) -> Int {
     return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
 }
 
-public struct MeetingRecord: Identifiable, Codable, Sendable {
+public struct MeetingRecord: Identifiable, Sendable {
     public let id: UUID
     public let started: Date
     public let projectName: String?
     public var questions: [QuestionRow] = []
 
-    public init(projectName: String? = nil) {
-        id = UUID()
-        started = Date()
+    public init(id: UUID = UUID(), started: Date = Date(), projectName: String? = nil) {
+        self.id = id
+        self.started = started
         self.projectName = projectName
     }
 }
@@ -83,40 +106,160 @@ public struct HistoryStore: Sendable {
         self.directory = directory
     }
 
-    private func file(_ id: UUID) -> URL {
-        directory.appending(path: id.uuidString + ".json")
+    func database() throws -> SQLite {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        let db = try SQLite(url: directory.appending(path: "history.sqlite"))
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS meetings (
+                id TEXT PRIMARY KEY, started REAL NOT NULL, project_name TEXT
+            ) STRICT
+            """)
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS questions (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, question TEXT NOT NULL,
+                transcription_ms INTEGER, judgement_ms INTEGER NOT NULL, total_ms INTEGER,
+                answer TEXT, source_title TEXT, source_url TEXT, failure TEXT,
+                UNIQUE(meeting_id, position)
+            ) STRICT
+            """)
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS timings (
+                question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, stage TEXT NOT NULL, milliseconds INTEGER NOT NULL,
+                PRIMARY KEY(question_id, position)
+            ) STRICT
+            """)
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS follow_ups (
+                meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                id TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL,
+                owner TEXT NOT NULL, deadline TEXT NOT NULL, progress TEXT NOT NULL,
+                turn INTEGER NOT NULL, quote TEXT NOT NULL,
+                PRIMARY KEY(meeting_id, id)
+            ) STRICT
+            """)
+        return db
     }
 
-    public func save(_ record: MeetingRecord) throws {
-        guard !record.questions.isEmpty else { return }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(record).write(to: file(record.id), options: .atomic)
+    private func ensureMeeting(_ meeting: MeetingRecord, in db: SQLite) throws {
+        try db.execute("""
+            INSERT INTO meetings(id, started, project_name) VALUES (?, ?, ?)
+            ON CONFLICT(id) DO NOTHING
+            """, [.text(meeting.id.uuidString), .real(meeting.started.timeIntervalSince1970),
+                  .text(meeting.projectName)])
+    }
+
+    func save(_ item: FollowUp, for meeting: MeetingRecord) throws {
+        guard item.valid, item.turn > 0, (1...100).contains(item.quote.count) else {
+            throw SQLite.Failure.invalidRecord
+        }
+        let db = try database()
+        try db.transaction {
+            try ensureMeeting(meeting, in: db)
+            try db.execute("""
+                INSERT INTO follow_ups(meeting_id, id, kind, content, owner, deadline, progress, turn, quote)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(meeting_id, id) DO UPDATE SET kind = excluded.kind, content = excluded.content,
+                    owner = excluded.owner, deadline = excluded.deadline, progress = excluded.progress,
+                    turn = excluded.turn, quote = excluded.quote
+                """, [.text(meeting.id.uuidString), .text(item.id.uuidString), .text(item.kind.rawValue),
+                      .text(item.content), .text(item.owner), .text(item.deadline), .text(item.progress),
+                      .integer(item.turn), .text(item.quote)])
+        }
+    }
+
+    public func followUps(for id: UUID) throws -> [FollowUp] {
+        var items = [FollowUp]()
+        try database().query("""
+            SELECT id, kind, content, owner, deadline, progress, turn, quote
+            FROM follow_ups WHERE meeting_id = ? ORDER BY turn, rowid
+            """, [.text(id.uuidString)]) { row in
+            guard let key = SQLite.text(row, 0).flatMap(UUID.init(uuidString:)),
+                  let kind = SQLite.text(row, 1).flatMap(FollowUp.Kind.init(rawValue:)),
+                  let content = SQLite.text(row, 2), let owner = SQLite.text(row, 3),
+                  let deadline = SQLite.text(row, 4), let progress = SQLite.text(row, 5),
+                  let turn = SQLite.integer(row, 6), let quote = SQLite.text(row, 7)
+            else { throw SQLite.Failure.invalidRecord }
+            let item = FollowUp(id: key, turn: turn, quote: quote, kind: kind, content: content,
+                                owner: owner, deadline: deadline, withdrawn: progress == "撤回")
+            guard item.progress == progress else { throw SQLite.Failure.invalidRecord }
+            items.append(item)
+        }
+        return items
+    }
+
+    public func save(_ meeting: MeetingRecord, changedIndex: Int? = nil) throws {
+        guard !meeting.questions.isEmpty else { return }
+        let db = try database()
+        try db.transaction {
+            try ensureMeeting(meeting, in: db)
+            let indices = changedIndex.map { [$0] } ?? Array(meeting.questions.indices)
+            for index in indices {
+                guard meeting.questions.indices.contains(index) else { throw SQLite.Failure.invalidRecord }
+                try save(meeting.questions[index], meetingID: meeting.id, position: index, in: db)
+            }
+        }
+    }
+
+    private func save(_ question: QuestionRow, meetingID: UUID, position: Int, in db: SQLite) throws {
+        var answer: Answer?
+        var failure: SearchFailure?
+        switch question.result {
+        case .success(let value): answer = value
+        case .failure(let error): failure = error
+        case nil: break
+        }
+        let id = SQLite.Value.text(question.id.uuidString)
+        try db.execute("""
+            INSERT INTO questions(id, meeting_id, position, question, transcription_ms, judgement_ms,
+                                  total_ms, answer, source_title, source_url, failure)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET total_ms = excluded.total_ms, answer = excluded.answer,
+                source_title = excluded.source_title, source_url = excluded.source_url, failure = excluded.failure
+            """, [id, .text(meetingID.uuidString), .integer(position), .text(question.text),
+                  .integer(question.transcriptionMS), .integer(question.judgementMS), .integer(question.totalMS),
+                  .text(answer?.summary), .text(answer?.source?.title), .text(answer?.source?.url.absoluteString),
+                  .text(failure?.rawValue)])
+        try db.execute("DELETE FROM timings WHERE question_id = ?", [id])
+        for (index, timing) in question.timings.enumerated() {
+            try db.execute("""
+                INSERT INTO timings(question_id, position, stage, milliseconds) VALUES (?, ?, ?, ?)
+                """, [id, .integer(index), .text(timing.stage.rawValue), .integer(timing.milliseconds)])
+        }
     }
 
     public func remove(_ id: UUID) throws {
-        try FileManager.default.removeItem(at: file(id))
+        try database().execute("DELETE FROM meetings WHERE id = ?", [.text(id.uuidString)])
     }
 
-    public func load() throws -> (records: [MeetingRecord], unreadable: Int) {
-        let files: [URL]
-        do {
-            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        } catch CocoaError.fileReadNoSuchFile {
-            return ([], 0)
-        }
+    public func meetings() throws -> [MeetingRecord] {
         var records: [MeetingRecord] = []
-        var unreadable = 0
-        for url in files where url.pathExtension == "json" {
-            do {
-                var record = try JSONDecoder().decode(MeetingRecord.self, from: Data(contentsOf: url))
-                guard url.lastPathComponent == file(record.id).lastPathComponent else { throw SearchFailure.invalid }
-                for index in record.questions.indices { try record.questions[index].restore() }
-                records.append(record)
-            } catch {
-                unreadable += 1
+        try database().query("SELECT id, started, project_name FROM meetings ORDER BY started DESC, rowid DESC") { row in
+            guard let id = SQLite.text(row, 0).flatMap(UUID.init(uuidString:)) else {
+                throw SQLite.Failure.invalidRecord
             }
+            let started = Date(timeIntervalSince1970: sqlite3_column_double(row, 1))
+            records.append(MeetingRecord(id: id, started: started, projectName: SQLite.text(row, 2)))
         }
-        return (records.sorted { $0.started > $1.started }, unreadable)
+        return records
+    }
+
+    public func questions(for id: UUID) throws -> [QuestionRow] {
+        var questions: [QuestionRow] = []
+        try database().query("""
+            SELECT q.id, q.question, q.transcription_ms, q.judgement_ms, q.total_ms,
+                   q.answer, q.source_title, q.source_url, q.failure, t.stage, t.milliseconds
+            FROM questions q LEFT JOIN timings t ON t.question_id = q.id
+            WHERE q.meeting_id = ? ORDER BY q.position, t.position
+            """, [.text(id.uuidString)]) { row in
+            if questions.isEmpty || questions.last?.id.uuidString != SQLite.text(row, 0) {
+                questions.append(try QuestionRow(row: row))
+            }
+            try questions[questions.count - 1].appendTiming(from: row)
+        }
+        return questions
     }
 }

@@ -9,6 +9,11 @@ public struct Answer: Equatable, Sendable, Codable {
     public let summary: String
     public let source: Source?
 
+    public init(summary: String, source: Source?) {
+        self.summary = summary
+        self.source = source
+    }
+
     public var copyText: String {
         guard let source else { return summary }
         return [summary, source.title, source.url.absoluteString].joined(separator: "\n")

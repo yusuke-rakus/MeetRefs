@@ -11,7 +11,7 @@ description = "インストール済みの Meet Docs.app を起動"
 run = 'open "${MEET_DOCS_APPLICATIONS_DIR:-/Applications}/Meet Docs.app"'
 
 [tasks.doctor]
-description = "Mac のビルド環境と LM Studio、Codex を確認"
+description = "Mac のビルド環境と Codex を確認し、LM Studio の状態を表示"
 run = "bash macOS/doctor.sh"
 
 [tasks.check]

@@ -3,17 +3,21 @@ import Foundation
 public struct CodexProject: Identifiable, Sendable {
     public let id: String
     public let name: String
+    public let roots: [URL]
 
     private struct Root: Decodable { let path: String }
     private struct Record: Decodable { let id: String; let name: String; let roots: [Root] }
 
-    fileprivate static func parse(_ records: [[String: Any]]) throws -> [CodexProject] {
+    static func parse(_ records: [[String: Any]]) throws -> [CodexProject] {
         let data = try JSONSerialization.data(withJSONObject: records)
         return try JSONDecoder().decode([Record].self, from: data).compactMap {
             guard !$0.id.isEmpty, $0.id.count <= 256, printable($0.id),
                   !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  $0.roots.allSatisfy({ $0.path.hasPrefix("/") }) else { throw SearchFailure.invalid }
-            return $0.roots.isEmpty ? nil : CodexProject(id: $0.id, name: $0.name)
+                  $0.roots.allSatisfy({
+                      $0.path.hasPrefix("/") && printable($0.path) && !$0.path.split(separator: "/").contains("..")
+                  }) else { throw SearchFailure.invalid }
+            return $0.roots.isEmpty ? nil : CodexProject(id: $0.id, name: $0.name,
+                roots: $0.roots.map { URL(fileURLWithPath: $0.path, isDirectory: true) })
         }
     }
 }

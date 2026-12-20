@@ -12,8 +12,7 @@ if ! swift --version; then
   result=1
 fi
 if ! lms --version; then
-  echo "LM Studio の CLI 設定で lms をセットアップしてください。"
-  result=1
+  echo "質問判定に LM Studio を使う場合は、LM Studio の CLI 設定で lms をセットアップしてください。"
 fi
 if ! command -v codex >/dev/null; then
   echo "Codex CLI をインストールしてください。"
