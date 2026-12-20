@@ -10,7 +10,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var meeting: Meeting?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let meeting, meeting.busy else { return .terminateNow }
+        guard let meeting else { return .terminateNow }
+        if meeting.hasPending {
+            meeting.stop()
+            let alert = NSAlert()
+            alert.messageText = "未確認の決定・宿題があります"
+            alert.addButton(withTitle: "確認する")
+            alert.addButton(withTitle: "破棄して終了")
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSApp.windows.first { $0.title == "Meet Docs" }?.makeKeyAndOrderFront(nil)
+                meeting.reviewingFollowUps = true
+                return .terminateCancel
+            }
+            meeting.followUps?.discard()
+        }
+        guard meeting.busy else { return .terminateNow }
         meeting.stop()
         Task {
             await meeting.waitForStop()
@@ -28,6 +42,7 @@ struct MeetDocsApp: App {
     var body: some Scene {
         Window("Meet Docs", id: "meeting") {
             MeetingView(meeting: meeting)
+                .environment(meeting.answerPins)
                 .frame(minWidth: 370, minHeight: 470)
                 .onAppear {
                     delegate.meeting = meeting
@@ -37,7 +52,7 @@ struct MeetDocsApp: App {
                 .onDisappear { meeting.stop() }
         }
         .defaultSize(width: 500, height: 650)
-        Settings { StudioSettings() }
+        Settings { QuestionSettings() }
     }
 }
 
@@ -45,7 +60,9 @@ private struct MeetingView: View {
     @Bindable var meeting: Meeting
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var panel = AnswerPanel()
     @ViewState private var showingHistory = false
+    @ViewState private var showingTerms = false
     @FocusState private var focusedRow: UUID?
 
     var body: some View {
@@ -54,13 +71,48 @@ private struct MeetingView: View {
                 .padding(18)
                 .background(.background)
             Divider()
+            if meeting.glossary.active && meeting.glossary.enabled {
+                GlossaryStrip(glossary: meeting.glossary)
+            }
+            if let list = meeting.followUps {
+                Button {
+                    meeting.reviewingFollowUps = true
+                } label: {
+                    HStack {
+                        Label("決定・宿題", systemImage: "checklist")
+                        Spacer()
+                        if list.missing || list.failed { Image(systemName: "exclamationmark.triangle") }
+                        Text("未確認 \(list.pending.count)件")
+                        Image(systemName: "chevron.right")
+                    }.padding(.horizontal, 18).padding(.vertical, 8).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Divider()
+            }
+            if let list = meeting.clarifications {
+                ClarificationStrip(list: list, compact: false)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                Divider()
+            }
+            if let context = meeting.context {
+                ContextReviewButton(meeting: meeting, context: context)
+            }
             history
         }
+        .answerPanel(panel, meeting: meeting)
+        .sheet(isPresented: $meeting.reviewingFollowUps) {
+            if let list = meeting.followUps { FollowUpReview(meeting: meeting, list: list) }
+        }
         .sheet(isPresented: $showingHistory) { HistoryView(meeting: meeting) }
+        .sheet(isPresented: $showingTerms) { GlossaryLibrary(glossary: meeting.glossary) }
         .toolbar {
             ToolbarItem {
+                Button("用語", systemImage: "book") { showingTerms = true }
+                    .help("会議の用語と個人辞書を開く")
+            }
+            ToolbarItem { AnswerPanelButton(panel: panel, meeting: meeting) }
+            ToolbarItem {
                 Button("履歴", systemImage: "clock.arrow.circlepath") { showingHistory = true }
-                    .help("質問履歴を開く")
+                    .help("会議履歴を開く")
             }
             ToolbarItem(placement: .primaryAction) {
                 SettingsLink {
@@ -93,10 +145,13 @@ private struct MeetingView: View {
                 HStack(spacing: 8) {
                     Picker("プロジェクト", selection: $meeting.projectID) {
                         Text("指定なし").tag("")
-                        ForEach(meeting.projects) { project in Text(project.name).tag(project.id) }
+                        ForEach(meeting.projects) { project in
+                            let duplicate = meeting.projects.contains { $0.name == project.name && $0.id != project.id }
+                            Text(duplicate ? "\(project.name)（\(project.id)）" : project.name).tag(project.id)
+                        }
                     }
                     .labelsHidden()
-                    .disabled(meeting.busy || meeting.projects.isEmpty)
+                    .disabled(meeting.busy || meeting.loadingProjects || meeting.projects.isEmpty)
                     if meeting.loadingProjects {
                         ProgressView().controlSize(.small).accessibilityLabel("プロジェクトを取得中")
                     } else {
@@ -108,6 +163,7 @@ private struct MeetingView: View {
                     }
                 }
             }
+            KnowledgeControls(meeting: meeting)
             if meeting.projectIssue {
                 Text("Codex のプロジェクトを取得できませんでした。プロジェクトの指定なしで開始できます。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -139,13 +195,14 @@ private struct MeetingView: View {
                     Button(meeting.phase == .starting ? "キャンセル" : "停止") { meeting.stop() }
                         .buttonStyle(.bordered)
                         .keyboardShortcut(.cancelAction)
+                    if meeting.phase == .running, let ask = meeting.ask { AskButton(ask: ask) }
                 case .stopping:
                     Button("停止中") {}.disabled(true)
                 case .idle, .stopped:
                     Button(meeting.phase == .idle ? "会議を開始" : "会議を再開") { meeting.start() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(meeting.browserID == nil)
+                        .disabled(meeting.browserID == nil || (meeting.loadingProjects && !meeting.projectID.isEmpty))
                 }
                 if meeting.phase == .starting || meeting.phase == .stopping {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
@@ -219,82 +276,8 @@ private struct MeetingView: View {
     }
 }
 
-private struct HistoryView: View {
-    let meeting: Meeting
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var records: [MeetingRecord] = []
-    @ViewState private var selection: UUID?
-    @ViewState private var problem: String?
-    @ViewState private var deleting = false
-
-    private var selected: MeetingRecord? {
-        if selection == meeting.current.id { return meeting.current }
-        return records.first { $0.id == selection }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("質問履歴").font(.headline)
-                Spacer()
-                Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            .padding()
-            if let problem { Text(problem).foregroundStyle(.secondary).padding(.horizontal) }
-            if let selected {
-                HStack {
-                    Picker("会議", selection: $selection) {
-                        ForEach(records) { record in
-                            Text(record.started.formatted(date: .numeric, time: .standard)
-                                 + (record.projectName.map { " ・ " + $0 } ?? ""))
-                                .tag(Optional(record.id))
-                        }
-                    }
-                    .labelsHidden()
-                    Button("削除", systemImage: "trash", role: .destructive) { deleting = true }
-                        .labelStyle(.iconOnly)
-                        .disabled(meeting.busy && selected.id == meeting.current.id)
-                        .alert("この会議の履歴を削除しますか？", isPresented: $deleting) {
-                            Button("キャンセル", role: .cancel) {}
-                            Button("削除", role: .destructive) {
-                                do {
-                                    try meeting.deleteHistory(selected.id)
-                                    records.removeAll { $0.id == selected.id }
-                                    selection = records.first?.id
-                                } catch { problem = "履歴を削除できませんでした。" }
-                            }
-                        }
-                }
-                .padding([.horizontal, .bottom])
-                Divider()
-                ScrollView {
-                    LazyVStack(spacing: 22) {
-                        ForEach(selected.questions) { QuestionCard(row: $0) }
-                    }
-                    .padding()
-                }
-                .id(selected.id)
-                .background(.quaternary.opacity(0.20))
-            } else {
-                ContentUnavailableView("履歴はありません", systemImage: "clock")
-            }
-        }
-        .frame(width: 500, height: 500)
-        .task {
-            do {
-                let store = meeting.history
-                let loaded = try await Task.detached { try store.load() }.value
-                records = loaded.records
-                selection = records.first?.id
-                if loaded.unreadable > 0 { problem = "読み込めない履歴が \(loaded.unreadable) 件あります。" }
-            } catch { problem = "履歴を読み込めませんでした。" }
-        }
-    }
-}
-
-private struct QuestionCard: View {
+struct QuestionCard: View {
     let row: QuestionRow
-    @ViewState private var copied = false
     @ViewState private var expanded = false
 
     var body: some View {
@@ -311,7 +294,7 @@ private struct QuestionCard: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("回答").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                response
+                AnswerContent(row: row)
                     .padding(12)
                     .background(.background, in: .rect(cornerRadius: 14))
                 Button { expanded.toggle() } label: {
@@ -347,52 +330,18 @@ private struct QuestionCard: View {
         }
     }
 
-    @ViewBuilder private var response: some View {
-        switch row.result {
-        case let .success(answer):
-            VStack(alignment: .leading, spacing: 8) {
-                Text(answer.summary).textSelection(.enabled)
-                HStack {
-                    if let source = answer.source {
-                        Link(destination: source.url) {
-                            Label(source.title, systemImage: "arrow.up.right")
-                        }
-                    } else {
-                        Text("Web 検索なし").foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    Button(copied ? "コピーしました" : "コピー") {
-                        let clipboard = NSPasteboard.general
-                        clipboard.clearContents()
-                        copied = clipboard.setString(answer.copyText, forType: .string)
-                    }
-                    .fixedSize()
-                    .controlSize(.small)
-                }
-                .font(.caption)
-            }
-        case let .failure(reason):
-            Text(reason.message).foregroundStyle(.secondary)
-        case nil:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(row.stage?.label ?? SearchStage.queued.label)
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-
     private func timing(_ label: String, _ time: Int) -> some View {
         GridRow { Text(label); Text("\(time) ms") }
     }
 }
 
-private struct StudioSettings: View {
-    @AppStorage("LMStudioModel") private var savedModel = ""
+private struct QuestionSettings: View {
+    @AppStorage(ContextAssistance.preference) private var contextEnabled = true
+    @ViewState private var clarify = false
+    @ViewState private var provider = QuestionProvider.saved
     @ViewState private var model = ""
-    @ViewState private var token = ""
-    @ViewState private var savedToken = ""
+    @ViewState private var credential = ""
+    @ViewState private var savedCredential: String?
     @ViewState private var modelKeys: [String] = []
     @ViewState private var modelListStatus: String?
     @ViewState private var refreshingModels = false
@@ -401,6 +350,57 @@ private struct StudioSettings: View {
 
     var body: some View {
         Form {
+            Picker("質問判定", selection: Binding(get: { provider }, set: select)) {
+                Text("LM Studio").tag(QuestionProvider.lmStudio)
+                Text("OpenAI API").tag(QuestionProvider.openAI)
+            }
+            .pickerStyle(.segmented)
+
+            if provider == .lmStudio {
+                studioFields
+            } else {
+                SecureField("OpenAI API キー", text: $credential)
+                Text("質問判定のため、文字起こしした発話を OpenAI に送信します。API の利用には料金がかかります。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Toggle("確認ポイントを自動提案する", isOn: $clarify)
+                .disabled(!contextEnabled)
+            if !contextEnabled {
+                Text("利用するには下の「直前の発言から質問の対象を補う」をオンにしてください。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(provider == .openAI
+                 ? "オンにすると直近の発言と確認事項の要約を OpenAI API に追加送信し、追加の利用料金がかかります。"
+                 : "Mac 内で会話を分析し、会議中に確認したい質問を提案します。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("保存", action: save)
+                .buttonStyle(.borderedProminent)
+                .disabled(savedCredential == nil)
+            if savedCredential == nil {
+                Text("キーチェーンから認証情報を読み出せませんでした。設定を開き直してください。")
+                    .foregroundStyle(.secondary)
+            }
+            if let result { Text(result).foregroundStyle(.secondary) }
+            Text("保存した設定は次の会議から使います。")
+                .font(.caption).foregroundStyle(.secondary)
+            Section {
+                Toggle("直前の発言から質問の対象を補う・会話に質問・決定と宿題", isOn: $contextEnabled)
+                Text("次の会議から、直近5分の発言を一時的に保持します。LM Studio では補完候補と決定・宿題を自動抽出し、OpenAI API では手動で選びます。会話への自由質問は LM Studio で回答し、それ以外では発言を検索します。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            AnswerPanelSettings()
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 620)
+        .onAppear { select(QuestionProvider.saved) }
+        .onChange(of: clarify) { result = nil }
+        .onChange(of: model) { result = nil }
+        .onChange(of: credential) { result = nil }
+    }
+
+    private var studioFields: some View {
+        Group {
             LabeledContent("LM Studio モデル") {
                 HStack {
                     TextField("モデルキー", text: $model, prompt: Text(StudioConfiguration.defaultModel))
@@ -417,32 +417,29 @@ private struct StudioSettings: View {
                     .fixedSize()
                 }
             }
+            .task(id: modelListRevision) { await loadModels() }
             if let modelListStatus {
                 Text(modelListStatus).font(.caption).foregroundStyle(.secondary)
             }
-            SecureField("API トークン", text: $token)
-            Button("保存", action: save).buttonStyle(.borderedProminent)
-            if let result { Text(result).foregroundStyle(.secondary) }
-            Text("モデルとトークンは次に会議を開始するときに使います。トークンは LM Studio の API 認証を有効にしている場合に入力してください。")
+            SecureField("API トークン", text: $credential)
+            Text("トークンは LM Studio の API 認証を有効にしている場合に入力してください。")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .onAppear {
-            model = savedModel
-            savedToken = StudioToken.read()
-            token = savedToken
-            result = nil
-        }
-        .onChange(of: model) { result = nil }
-        .onChange(of: token) { result = nil }
-        .task(id: modelListRevision) { await loadModels() }
+    }
+
+    private func select(_ provider: QuestionProvider) {
+        self.provider = provider
+        clarify = provider.clarificationsEnabled
+        model = QuestionProvider.studioModel
+        savedCredential = try? provider.readCredential()
+        credential = savedCredential ?? ""
+        result = nil
     }
 
     private func loadModels() async {
         refreshingModels = true
         modelListStatus = "モデル一覧を取得中…"
-        defer { refreshingModels = false }
+        defer { if !Task.isCancelled { refreshingModels = false } }
         do {
             let keys = try await StudioSession.installedModelKeys()
             try Task.checkCancellation()
@@ -455,12 +452,18 @@ private struct StudioSettings: View {
     }
 
     private func save() {
-        guard token == savedToken || StudioToken.store(token) else {
-            result = "キーチェーンのエラーで設定を保存できませんでした。"
-            return
+        guard let savedCredential else { return }
+        let value = provider == .openAI ? credential.trimmingCharacters(in: .whitespacesAndNewlines) : credential
+        do {
+            if value != savedCredential { try provider.storeCredential(value) }
+            self.savedCredential = value
+            UserDefaults.standard.set(clarify, forKey: provider.clarificationKey)
+            provider.saveSelection(studioModel: model)
+            result = provider == .openAI && value.isEmpty
+                ? "保存しました。会議を開始するには OpenAI API キーを入力してください。"
+                : "保存しました"
+        } catch {
+            result = error.localizedDescription
         }
-        savedToken = token
-        savedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        result = "保存しました"
     }
 }

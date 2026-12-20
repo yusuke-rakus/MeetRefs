@@ -2,39 +2,7 @@ import AppKit
 import Foundation
 import MeetDocsCore
 import Observation
-import Security
 import Speech
-
-@MainActor
-enum StudioToken {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Meet Docs LM Studio",
-        kSecAttrAccount as String: "local",
-    ]
-
-    static func read() -> String {
-        var result: CFTypeRef?
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return "" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    static func store(_ token: String) -> Bool {
-        if token.isEmpty {
-            let status = SecItemDelete(query as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
-        }
-        let data = Data(token.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess { return true }
-        guard status == errSecItemNotFound else { return false }
-        let item = query.merging([kSecValueData as String: data]) { _, new in new }
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-}
 
 @Observable @MainActor
 final class AudioMeter {
@@ -57,14 +25,32 @@ final class Meeting {
     var browsers: [Browser] = []
     var browserID: pid_t?
     var projects: [CodexProject] = []
-    var projectID = ""
+    let knowledge = ProjectKnowledge()
+    var projectID = "" {
+        didSet { if oldValue != projectID && !busy { knowledge.reset() } }
+    }
+    var selectedProject: CodexProject? { projects.first { $0.id == projectID } }
     private(set) var current = MeetingRecord()
-    let history = HistoryStore()
+    let history: HistoryStore
+    let answerPins: AnswerPins
+    let glossary = Glossary()
+    private(set) var ask: ConversationAsk?
+    private(set) var clarifications: Clarifications?
+    private(set) var followUps: FollowUps?
+    var reviewingFollowUps = false
+    var hasPending: Bool { followUps?.pending.isEmpty == false }
+    private(set) var context: ContextAssistance?
+    @ObservationIgnored private var activeSearch: MeetingSearch?
     private(set) var saveFailed = false
 
-    private func saveHistory() {
+    init(history: HistoryStore = HistoryStore()) {
+        self.history = history
+        answerPins = AnswerPins(history: history)
+    }
+
+    private func saveHistory(at index: Int) {
         do {
-            try history.save(current)
+            try history.save(current, changedIndex: saveFailed ? nil : index)
             saveFailed = false
         } catch {
             saveFailed = true
@@ -74,7 +60,10 @@ final class Meeting {
     func deleteHistory(_ id: UUID) throws {
         guard id != current.id || !busy else { return }
         try history.remove(id)
+        answerPins.reload()
         if id == current.id {
+            clarifications = nil
+            followUps = nil
             current = MeetingRecord()
             saveFailed = false
         }
@@ -112,6 +101,7 @@ final class Meeting {
     }
 
     func loadProjects() {
+        guard !busy else { return }
         projectsTask?.cancel()
         projectIssue = false
         loadingProjects = true
@@ -119,6 +109,9 @@ final class Meeting {
             do {
                 let projects = try await Self.codex().projects()
                 try Task.checkCancellation()
+                if selectedProject?.roots != projects.first(where: { $0.id == projectID })?.roots {
+                    knowledge.reset()
+                }
                 self.projects = projects
                 if !projects.contains(where: { $0.id == projectID }) { projectID = "" }
                 loadingProjects = false
@@ -126,6 +119,9 @@ final class Meeting {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
+                projects = []
+                projectID = ""
+                knowledge.reset()
                 projectIssue = true
                 loadingProjects = false
             }
@@ -133,17 +129,36 @@ final class Meeting {
     }
 
     func start() {
-        guard !busy, let browser = browsers.first(where: { $0.id == browserID }) else { return }
-        phase = .starting
+        if hasPending { reviewingFollowUps = true; return }
+        guard !busy, !loadingProjects || projectID.isEmpty, let browser = browsers.first(where: { $0.id == browserID }) else { return }
         problem = nil
         needsScreenPermission = false
+        let provider = QuestionProvider.saved
+        let judge: any QuestionSession
+        do {
+            judge = try provider.makeSession()
+        } catch {
+            knowledge.reset()
+            problem = (error as? LocalizedError)?.errorDescription ?? "質問判定を準備できませんでした。"
+            return
+        }
+        if loadingProjects {
+            projectsTask?.cancel()
+            loadingProjects = false
+        }
+        phase = .starting
         microphone = false
         microphoneProblem = false
         audioMeter.reset()
-        current = MeetingRecord(projectName: projects.first(where: { $0.id == projectID })?.name)
+        clarifications = nil
+        followUps = nil
+        current = MeetingRecord(projectName: selectedProject?.name)
+        knowledge.begin(current.id, project: selectedProject)
         saveFailed = false
         startedAt = nil
-        meetingTask = Task { await run(browser: browser) }
+        let useContext = UserDefaults.standard.object(forKey: ContextAssistance.preference) as? Bool ?? true
+        let clarify = provider.clarificationsEnabled
+        meetingTask = Task { await run(browser: browser, judge: judge, useContext: useContext, clarify: clarify) }
     }
 
     func setMicrophone(_ enabled: Bool) {
@@ -172,6 +187,7 @@ final class Meeting {
     func stop(message: String? = nil) {
         guard phase == .starting || phase == .running else { return }
         phase = .stopping
+        clearContext()
         status = "停止中"
         problem = message
         microphoneTask?.cancel()
@@ -181,6 +197,27 @@ final class Meeting {
 
     func waitForStop() async { await meetingTask?.value }
 
+    private func clearContext() {
+        knowledge.reset()
+        glossary.end()
+        ask?.stop()
+        ask = nil
+        clarifications?.stop()
+        followUps?.stop()
+        context?.stop()
+        context = nil
+        activeSearch = nil
+    }
+
+    func confirmContext(_ id: UUID, topic: String) {
+        guard phase == .running, let search = activeSearch,
+              let row = context?.confirm(id, meetingID: current.id, topic: topic) else { return }
+        current.questions.append(row)
+        saveHistory(at: current.questions.count - 1)
+        // The confirmed text includes the subject, so two identical pronouns can't share a cache entry.
+        Task { await search.submit(row.id, question: row.text, topic: topic) }
+    }
+
     private static func codex() throws -> Codex {
         guard let schema = Bundle.main.url(forResource: "answer-schema", withExtension: "json") else {
             throw SearchFailure.unavailable
@@ -188,11 +225,10 @@ final class Meeting {
         return try Codex(schema: schema)
     }
 
-    private func run(browser: Browser) async {
+    private func run(browser: Browser, judge: any QuestionSession, useContext: Bool, clarify: Bool) async {
         let (inputs, audio) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(40))
         let (levels, levelUpdates) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var recognizer: SpeechAnalyzer?
-        var studio: StudioSession?
         var searches: MeetingSearch?
         var speechTask: Task<Void, Never>?
         var renderTask: Task<Void, Never>?
@@ -206,10 +242,7 @@ final class Meeting {
             try await codex.checkLogin()
 
             let transcriber = try await prepareSpeech()
-            let model = UserDefaults.standard.string(forKey: "LMStudioModel") ?? ""
-            let local = try StudioSession(configuration: .init(model: model, token: StudioToken.read()))
-            studio = local
-            try await local.prepare { [weak self] detail in await self?.setProgress(detail) }
+            try await judge.prepare { [weak self] detail in await self?.setProgress(detail) }
 
             let analyzer = SpeechAnalyzer(modules: [transcriber])
             recognizer = analyzer
@@ -220,9 +253,19 @@ final class Meeting {
 
             let search = MeetingSearch(provider: codex.search)
             searches = search
+            activeSearch = search
+            glossary.begin()
+            if useContext {
+                let buffer = ContextAssistance(meetingID: current.id)
+                context = buffer
+                if clarify { clarifications = Clarifications(context: buffer, judge: judge) }
+                followUps = FollowUps(context: buffer, studio: judge as? StudioSession)
+                ask = ConversationAsk(context: buffer, studio: judge as? StudioSession)
+            }
             renderTask = Task { for await event in search.events { display(event) } }
 
-            let (turns, utterances) = AsyncStream<(String, Int?)>.makeStream(bufferingPolicy: .bufferingNewest(3))
+            typealias SpeechTurn = (String, Int?, ConversationContext.Turn?)
+            let (turns, utterances) = AsyncStream<SpeechTurn>.makeStream(bufferingPolicy: .bufferingNewest(3))
             speechTask = Task {
                 defer { utterances.finish() }
                 do {
@@ -236,7 +279,10 @@ final class Meeting {
                             ended.isFinite && ended >= 0 && ended < Double(duration) / 1000
                                 ? duration - Int(ended * 1000) : nil
                         }
-                        utterances.yield((text, timing))
+                        let end = clock.now.advanced(by: .milliseconds(-(timing ?? 0)))
+                        let turn = context?.append(text, end: end)
+                        glossary.receive(text)
+                        utterances.yield((text, timing, turn))
                     }
                 } catch {
                     if !Task.isCancelled { stop(message: "日本語の文字起こしが中断されました。") }
@@ -267,23 +313,40 @@ final class Meeting {
             }
             defer { meterTask.cancel() }
 
-            for await (text, transcriptionMS) in turns {
+            for await (text, transcriptionMS, turn) in turns {
                 try Task.checkCancellation()
                 let judging = clock.now
+                func offerContext(_ result: ExtractedQuestion?) -> Bool {
+                    guard let turn, let context, !Task.isCancelled,
+                          let question = ContextReview.dependentQuestion(in: text, judgement: result) else { return false }
+                    context.offer(question, for: turn, studio: judge as? StudioSession, transcriptionMS: transcriptionMS,
+                                  judgementMS: milliseconds(judging.duration(to: clock.now)))
+                    return true
+                }
                 do {
-                    if let topic = try await local.topic(for: text) {
-                        try Task.checkCancellation()
-                        status = "音声取得中"
-                        let row = QuestionRow(text: text, detectedAt: judging, transcriptionMS: transcriptionMS,
+                    let result = try await judge.question(for: text)
+                    try Task.checkCancellation()
+                    status = "音声取得中"
+                    if !offerContext(result), let question = result {
+                        var row = QuestionRow(text: question.cardText, detectedAt: judging, transcriptionMS: transcriptionMS,
                                               judgementMS: milliseconds(judging.duration(to: clock.now)))
+                        if case .inferred(_, let evidence) = question {
+                            row.finish(.success(Answer(summary: "発言より「\(evidence)」", source: nil)), now: clock.now)
+                        }
                         current.questions.append(row)
-                        saveHistory()
-                        await search.submit(row.id, question: text, topic: topic)
-                    } else {
-                        status = "音声取得中"
+                        saveHistory(at: current.questions.count - 1)
+                        if case .direct(let excerpt, let topic) = question {
+                            await search.submit(row.id, question: excerpt, topic: topic)
+                        }
                     }
+                } catch let failure as OpenAIQuestionError {
+                    try Task.checkCancellation()
+                    if failure.stopsMeeting { throw failure }
+                    if failure == .invalidResponse { _ = offerContext(nil) }
+                    status = "\(failure.localizedDescription) 音声取得を続けています。"
                 } catch {
                     try Task.checkCancellation()
+                    _ = offerContext(nil)
                     status = "質問判定に失敗しました。音声取得を続けています。"
                 }
             }
@@ -299,12 +362,13 @@ final class Meeting {
                         ? "Codex CLI をインストールし、ChatGPT でログインしてください。" : search.message
                 } else {
                     problem = (error as? LocalizedError)?.errorDescription
-                        ?? "会議を開始できませんでした。ブラウザと LM Studio を確認してください。"
+                        ?? "会議を開始できませんでした。ブラウザと質問判定の設定を確認してください。"
                 }
             }
         }
 
         phase = .stopping
+        clearContext()
         audio.finish()
         levelUpdates.finish()
         let currentCapture = capture
@@ -312,11 +376,11 @@ final class Meeting {
         let currentMicTask = microphoneTask
         currentMicTask?.cancel()
         speechTask?.cancel()
-        // Release capture and cancel searches immediately, then finish local service cleanup.
+        // Release capture, cancel searches, and shut down the question session together.
         await withTaskGroup(of: Void.self) { group in
             group.addTask { [searches] in await searches?.stop() }
             group.addTask { [recognizer] in await recognizer?.cancelAndFinishNow() }
-            group.addTask { [studio] in await studio?.finish() }
+            group.addTask { await judge.finish() }
             await currentCapture?.stop()
         }
         await renderTask?.value
@@ -363,7 +427,7 @@ final class Meeting {
         case let .finished(id, result):
             if let index = current.questions.firstIndex(where: { $0.id == id }) {
                 current.questions[index].finish(result, now: now)
-                saveHistory()
+                saveHistory(at: index)
             }
         }
     }
