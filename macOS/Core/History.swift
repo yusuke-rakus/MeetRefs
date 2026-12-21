@@ -192,13 +192,24 @@ public struct HistoryStore: Sendable {
     }
 
     public func save(_ meeting: MeetingRecord, changedIndex: Int? = nil) throws {
-        guard !meeting.questions.isEmpty else { return }
+        if let changedIndex {
+            guard meeting.questions.indices.contains(changedIndex) else { throw SQLite.Failure.invalidRecord }
+            try save(meeting, positions: changedIndex..<(changedIndex + 1))
+        } else {
+            try save(meeting, positions: meeting.questions.indices)
+        }
+    }
+
+    /// Retry the current run atomically without re-encoding rows from earlier runs.
+    public func save(_ meeting: MeetingRecord, positions: Range<Int>) throws {
+        guard positions.lowerBound >= 0, positions.upperBound <= meeting.questions.count else {
+            throw SQLite.Failure.invalidRecord
+        }
+        guard !positions.isEmpty else { return }
         let db = try database()
         try db.transaction {
             try ensureMeeting(meeting, in: db)
-            let indices = changedIndex.map { [$0] } ?? Array(meeting.questions.indices)
-            for index in indices {
-                guard meeting.questions.indices.contains(index) else { throw SQLite.Failure.invalidRecord }
+            for index in positions {
                 try save(meeting.questions[index], meetingID: meeting.id, position: index, in: db)
             }
         }
@@ -245,6 +256,16 @@ public struct HistoryStore: Sendable {
             records.append(MeetingRecord(id: id, started: started, projectName: SQLite.text(row, 2)))
         }
         return records
+    }
+
+    public func resume(_ id: UUID) throws -> (record: MeetingRecord, items: [FollowUp]) {
+        guard var record = try meetings().first(where: { $0.id == id }) else {
+            throw SQLite.Failure.invalidRecord
+        }
+        record.questions = try questions(for: id)
+        let items = try followUps(for: id)
+        guard !record.questions.isEmpty || !items.isEmpty else { throw SQLite.Failure.invalidRecord }
+        return (record, items)
     }
 
     public func questions(for id: UUID) throws -> [QuestionRow] {

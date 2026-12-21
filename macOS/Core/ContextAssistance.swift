@@ -19,8 +19,8 @@ public final class ContextAssistance {
     @ObservationIgnored private var inference: Task<Void, Never>?
     @ObservationIgnored private var expiry: Task<Void, Never>?
 
-    public init(meetingID: UUID) {
-        conversation = ConversationContext(meetingID: meetingID)
+    public init(meetingID: UUID, after: Int = 0) {
+        conversation = ConversationContext(meetingID: meetingID, after: after)
     }
 
     public func append(_ text: String, end: ContinuousClock.Instant) -> ConversationContext.Turn {
