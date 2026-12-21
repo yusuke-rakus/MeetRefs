@@ -5,12 +5,24 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct HistoryView: View {
     let meeting: Meeting
-    @Environment(\.dismiss) private var dismiss
+    let initial: UUID?
+    let resume: (MeetingRecord) -> Void
+    let deleted: (UUID) -> Void
+
+    init(meeting: Meeting, initial: UUID?, pinned: Bool, resume: @escaping (MeetingRecord) -> Void,
+         deleted: @escaping (UUID) -> Void) {
+        self.meeting = meeting
+        self.initial = initial
+        self.resume = resume
+        self.deleted = deleted
+        _selection = ViewState(initialValue: initial)
+        _pinsOnly = ViewState(initialValue: pinned)
+    }
     @ViewState private var records: [MeetingRecord] = []
     @ViewState private var detail: MeetingRecord?
     @ViewState private var savedItems = [FollowUp]()
 
-    private var currentItems: [FollowUp] { meeting.followUps?.accepted ?? [] }
+    private var currentItems: [FollowUp] { meeting.items }
     @ViewState private var selection: UUID?
     @ViewState private var problem: String?
     @ViewState private var deleting = false
@@ -64,28 +76,37 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if opened != nil {
-                    Button("検索結果に戻る", systemImage: "chevron.left") { opened = nil }
+                if opened != nil || (initial == nil && selection != nil) {
+                    Button("一覧に戻る", systemImage: "chevron.left") {
+                        opened = nil
+                        selection = nil
+                    }
                 } else {
                     Text("会議履歴").font(.headline)
                 }
                 Spacer()
-                Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding()
-            if opened == nil { filters }
+            if opened == nil && selection == nil { filters }
             if let problem { Text(problem).foregroundStyle(.secondary).padding(.horizontal) }
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showingResults {
                 results
+            } else if selection == nil && opened == nil && !filtered.isEmpty {
+                groups
             } else if let selected {
                 session(selected)
             } else if problem == nil {
                 ContentUnavailableView("履歴はありません", systemImage: "clock")
             }
         }
-        .frame(width: 540, height: 520, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .motion(matches.map(\.id))
+        .motion(records.map(\.id))
+        .motion(opened?.id)
+        .motion(selection)
+        .motion(problem)
         .task {
             defer { loaded = true }
             do {
@@ -99,6 +120,33 @@ struct HistoryView: View {
             hasMore = false
             if old.query != new.query || old.project != new.project || old.pins != new.pins { highlighted = nil }
             if old.project != new.project { selection = nil }
+        }
+    }
+
+    private var groups: some View {
+        let grouped = Dictionary(grouping: filtered, by: \.projectName)
+        let names = grouped.keys.compactMap { $0 }.sorted().map { Optional($0) } + [nil]
+        return List {
+            ForEach(names, id: \.self) { name in
+                if let rows = grouped[name] {
+                    Section(name ?? "未所属の会議") {
+                        ForEach(rows) { record in
+                            Button {
+                                selection = record.id
+                            } label: {
+                                HStack {
+                                    Text(record.started.formatted(date: .abbreviated, time: .standard))
+                                    if meeting.busy && record.id == meeting.current.id {
+                                        Label("会議中", systemImage: "waveform.circle.fill").foregroundStyle(.green)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }.padding(.vertical, 8).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -228,23 +276,20 @@ struct HistoryView: View {
 
     @ViewBuilder private func session(_ record: MeetingRecord) -> some View {
         HStack {
-            if opened != nil {
-                Text(title(record.started, record.projectName))
-                Spacer()
-            } else {
-                Picker("会議", selection: Binding(get: { record.id }, set: { selection = $0 })) {
-                    ForEach(filtered) { item in Text(title(item.started, item.projectName)).tag(item.id) }
-                }.labelsHidden()
-            }
+            Text(title(record.started, record.projectName)).lineLimit(2)
+            Spacer()
+            Button("会議を再開") { resume(record) }
+                .disabled(meeting.busy || (record.id == meeting.current.id && meeting.saveFailed))
             Button("削除", systemImage: "trash", role: .destructive) { deleting = true }
                 .labelStyle(.iconOnly)
-                .disabled(meeting.busy && record.id == meeting.current.id)
+                .disabled((meeting.busy || meeting.hasPending) && record.id == meeting.current.id)
                 .alert("この会議の履歴を削除しますか？", isPresented: $deleting) {
                     Button("キャンセル", role: .cancel) {}
                     Button("削除", role: .destructive) {
                         do {
                             try meeting.deleteHistory(record.id)
                             records.removeAll { $0.id == record.id }
+                            deleted(record.id)
                             if filtered.isEmpty { project = .all }
                             opened = nil
                             selection = nil

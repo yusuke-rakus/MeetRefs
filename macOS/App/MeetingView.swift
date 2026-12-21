@@ -1,0 +1,540 @@
+import AppKit
+import MeetDocsCore
+import SwiftUI
+
+private typealias ViewState<Value> = SwiftUI.State<Value>
+
+private enum Destination: Hashable {
+    case home, search, pins, settings, record(UUID)
+}
+
+struct MeetingView: View {
+    @Bindable var meeting: Meeting
+    @Binding var settingsRequested: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Namespace private var selection
+    @Environment(\.openURL) private var openURL
+    @ViewState private var panel = AnswerPanel()
+    @ViewState private var showingTerms = false
+    @ViewState private var destination: Destination = .home
+    @ViewState private var records = [MeetingRecord]()
+    @ViewState private var resumeTarget: MeetingRecord?
+    @ViewState private var loadFailed = false
+    @ViewState private var sidebar = true
+    @ViewState private var inspector = true
+    @ViewState private var compactMenu = false
+    @ViewState private var compactInfo = false
+    @ViewState private var tab = 0
+    @ViewState private var seen = 0
+    @ViewState private var collapsed = Set<String>()
+
+    private var active: Destination { .record(meeting.current.id) }
+    private var unread: Int { max(0, meeting.current.questions.count - seen) }
+    private var sessions: [MeetingRecord] {
+        let current = meeting.current
+        if meeting.busy || !current.questions.isEmpty || !meeting.items.isEmpty || meeting.hasPending {
+            return ([current] + records.filter { $0.id != current.id }).sorted { $0.started > $1.started }
+        }
+        return records
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 740
+            let narrow = geometry.size.width - (!compact && sidebar ? 234 : 0) < 720
+            HStack(spacing: 0) {
+                if !compact && sidebar {
+                    navigation.frame(width: 233).transition(.move(edge: .leading).combined(with: .opacity))
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    if meeting.busy { liveBar }
+                    if !meeting.busy && resumeTarget == nil { problems }
+                    if compact && compactMenu {
+                        navigation.transition(.move(edge: .leading).combined(with: .opacity))
+                    } else {
+                        content(narrow: narrow)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .motion(destination)
+                    .motion(meeting.busy)
+                    .motion(meeting.problem)
+                    .motion(compactMenu, Motion.layout)
+            }
+            .motion(sidebar, Motion.layout)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button("サイドバー", systemImage: "sidebar.left") {
+                        if compact { compactMenu.toggle() } else { sidebar.toggle() }
+                    }.symbolEffect(.bounce, value: !reduced && (compact ? compactMenu : sidebar))
+                }
+                if meeting.busy {
+                    ToolbarItem { AnswerPanelButton(panel: panel, meeting: meeting) }
+                    ToolbarItem {
+                        Button("会議情報", systemImage: "sidebar.right") {
+                            let returning = destination != active || compactMenu
+                            destination = active
+                            compactMenu = false
+                            if narrow { compactInfo = returning || !compactInfo }
+                            else { inspector = returning || !inspector }
+                        }.symbolEffect(.bounce, value: !reduced && (narrow ? compactInfo : inspector))
+                    }
+                }
+            }
+        }
+        .onChange(of: settingsRequested, initial: true) { _, requested in
+            guard requested else { return }
+            go(.settings)
+            settingsRequested = false
+        }
+        .symbolEffectsRemoved(reduced)
+        .answerPanel(panel, meeting: meeting)
+        .sheet(isPresented: $meeting.reviewingFollowUps) {
+            if let list = meeting.followUps { FollowUpReview(meeting: meeting, list: list) }
+        }
+        .sheet(isPresented: $showingTerms) { GlossaryLibrary(glossary: meeting.glossary) }
+        .sheet(item: $resumeTarget) { record in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("会議を再開").font(.title2.bold())
+                Text(name(record))
+                Text("この履歴に追記します。AIは再開後の会話だけを参照します。")
+                problems
+                setup
+                Button("キャンセル") { resumeTarget = nil }.keyboardShortcut(.cancelAction)
+            }.padding(24).frame(width: 400)
+        }
+        .task(id: meeting.historyRevision) {
+            let store = meeting.history
+            do {
+                let saved = try await Task.detached { try store.meetings() }.value
+                guard !Task.isCancelled else { return }
+                records = saved
+                loadFailed = false
+            } catch { loadFailed = true }
+        }
+        .onChange(of: meeting.phase) { _, phase in
+            if phase == .starting {
+                go(active)
+                seen = meeting.previousCount
+                tab = 0
+            } else if phase == .stopped {
+                go(active)
+            } else if phase == .idle {
+                go(.home)
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            meeting.refreshBrowsers()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            meeting.refreshBrowsers()
+        }
+    }
+
+    private func go(_ target: Destination) {
+        destination = target
+        compactMenu = false
+        compactInfo = false
+    }
+
+    private func name(_ record: MeetingRecord) -> String {
+        [record.projectName, record.started.formatted(date: .numeric, time: .shortened)]
+            .compactMap { $0 }.joined(separator: "  ")
+    }
+
+    private func link(_ target: Destination, _ title: String, _ icon: String, sidebarRow: Bool = true) -> some View {
+        Button { go(target) } label: {
+            HStack {
+                let live = meeting.busy && target == active
+                let selected = destination == target && !reduced
+                Image(systemName: live ? "waveform.circle.fill" : icon)
+                    .symbolEffect(.pulse, options: .speed(0.45), isActive: live && !reduced)
+                    .symbolEffect(.bounce, value: (target == .home || target == .search) && selected)
+                    .rotationEffect(.degrees(target == .settings && selected ? 60 : 0))
+                    .foregroundStyle(live ? Color.green : .secondary).frame(width: 18)
+                Text(title).lineLimit(1)
+                Spacer(minLength: 0)
+                if live { Text("会議中").font(.caption).foregroundStyle(.green) }
+            }
+            .padding(8).contentShape(Rectangle())
+            .background {
+                if sidebarRow && destination == target {
+                    RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08))
+                        .matchedGeometryEffect(id: "selection", in: selection)
+                }
+            }
+        }.buttonStyle(NavigationButtonStyle()).help(title)
+            .transition(Motion.arrival)
+    }
+
+    private var navigation: some View {
+        let groups = Dictionary(grouping: sessions, by: \.projectName)
+        return VStack(alignment: .leading, spacing: 3) {
+            link(.home, "ホーム", "house")
+            link(.search, "会議履歴を検索", "magnifyingglass")
+            link(.pins, "ピン留め", "pin")
+            Divider().padding(.vertical, 8)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    Text("プロジェクト").font(.caption.bold()).foregroundStyle(.secondary).padding(8)
+                    ForEach(groups.keys.compactMap { $0 }.sorted(), id: \.self) { project in
+                        DisclosureGroup(isExpanded: Binding(get: { !collapsed.contains(project) }, set: { open in
+                            if open { collapsed.remove(project) } else { collapsed.insert(project) }
+                        })) {
+                            ForEach(groups[project] ?? []) { record in
+                                link(.record(record.id), record.started.formatted(date: .numeric, time: .shortened), "bubble.left")
+                            }
+                        } label: {
+                            Label(project, systemImage: collapsed.contains(project) ? "folder" : "folder.fill")
+                                .contentTransition(.symbolEffect(.replace)).fontWeight(.medium).lineLimit(1)
+                        }.padding(.horizontal, 6)
+                    }
+                    if groups.count == 0 || groups.keys.allSatisfy({ $0 == nil }) {
+                        Text("プロジェクトを指定した会議がここに表示されます。")
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+                    }
+                    if let loose = groups[nil] {
+                        Text("未所属の会議").font(.caption.bold()).foregroundStyle(.secondary).padding(8)
+                        ForEach(loose) { record in link(.record(record.id), name(record), "bubble.left") }
+                    }
+                }
+            }
+            Divider()
+            Button { showingTerms = true } label: {
+                Label("用語辞書", systemImage: showingTerms ? "book.fill" : "book")
+                    .contentTransition(.symbolEffect(.replace)).padding(8)
+            }.buttonStyle(NavigationButtonStyle()).motion(showingTerms)
+            link(.settings, "設定", "gearshape")
+        }.padding(12).background(.bar)
+            .motion(destination, Motion.layout)
+            .motion(collapsed, Motion.layout)
+            .motion(sessions.map(\.id), Motion.layout)
+    }
+
+    @ViewBuilder private func content(narrow: Bool) -> some View {
+        switch destination {
+        case .settings:
+            VStack(alignment: .leading, spacing: 0) {
+                Text("設定").font(.largeTitle.bold()).padding([.horizontal, .top], 20)
+                QuestionSettings()
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .home:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("ホーム").font(.largeTitle.bold())
+                    VStack(alignment: .leading, spacing: 16) {
+                        if meeting.busy {
+                            link(active, name(meeting.current), "waveform", sidebarRow: false)
+                            Button("会議を開始") {}.disabled(true)
+                        } else {
+                            Label("新しい会議", systemImage: "waveform").font(.title2.bold())
+                            setup
+                        }
+                    }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.background, in: .rect(cornerRadius: 18))
+                    HStack {
+                        Text("最近の会議").font(.headline)
+                        Spacer()
+                        Button("すべて見る") { go(.search) }.buttonStyle(.link)
+                    }
+                    if sessions.isEmpty {
+                        Text("まだ会議はありません").foregroundStyle(.secondary)
+                    }
+                    ForEach(sessions.prefix(5)) { record in
+                        link(.record(record.id), name(record), "clock", sidebarRow: false)
+                    }
+                }.frame(maxWidth: 640).padding(24).frame(maxWidth: .infinity)
+            }.background(.quaternary.opacity(0.25))
+        case .record(let id) where id == meeting.current.id && meeting.phase != .idle:
+            if meeting.busy {
+                HStack(spacing: 0) {
+                    if !narrow || !compactInfo {
+                        Transcript(meeting: meeting, seen: $seen)
+                    }
+                    if narrow ? compactInfo : inspector {
+                        Divider()
+                        information.frame(width: narrow ? nil : 320)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .motion(inspector, Motion.layout)
+                .motion(compactInfo, Motion.layout)
+            } else {
+                review
+            }
+        default:
+            HistoryView(meeting: meeting, initial: destination.recordID, pinned: destination == .pins,
+                        resume: { prepare($0) }, deleted: { id in
+                records.removeAll { $0.id == id }
+                if destination == .record(id) { go(.home) }
+            }).id(destination)
+        }
+    }
+
+    private func prepare(_ record: MeetingRecord) {
+        guard !meeting.busy else { return }
+        if meeting.hasPending { meeting.reviewingFollowUps = true; return }
+        meeting.refreshBrowsers()
+        meeting.projectID = ""
+        meeting.knowledge.reset()
+        resumeTarget = record
+    }
+
+    private var setup: some View {
+        let projects = meeting.projects.filter { resumeTarget == nil || $0.name == resumeTarget?.projectName }
+        return setupFields(projects: projects)
+    }
+
+    private func setupFields(projects: [CodexProject]) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            LabeledContent("ブラウザ") {
+                Picker("ブラウザ", selection: $meeting.browserID) {
+                    if meeting.browsers.isEmpty { Text("ブラウザを開いてください").tag(nil as pid_t?) }
+                    ForEach(meeting.browsers) { browser in
+                        Text(browser.name).tag(browser.id as pid_t?)
+                    }
+                }
+                .labelsHidden()
+                .disabled(meeting.busy || meeting.browsers.isEmpty)
+            }
+
+            if resumeTarget == nil || !projects.isEmpty {
+                LabeledContent(resumeTarget == nil ? "プロジェクト（任意）" : "資料の参照先（任意）") {
+                    HStack(spacing: 8) {
+                        Picker("プロジェクト", selection: $meeting.projectID) {
+                            Text("指定なし").tag("")
+                            ForEach(projects) { project in
+                                let duplicate = projects.contains { $0.name == project.name && $0.id != project.id }
+                                Text(duplicate ? "\(project.name)（\(project.id)）" : project.name).tag(project.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(meeting.busy || meeting.loadingProjects || projects.isEmpty)
+                        if meeting.loadingProjects {
+                            Image(systemName: "arrow.clockwise")
+                                .symbolEffect(.rotate, isActive: !reduced)
+                                .accessibilityLabel("プロジェクトを取得中")
+                        } else {
+                            Button { meeting.loadProjects() } label: {
+                                Label("プロジェクトを再取得", systemImage: "arrow.clockwise")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .disabled(meeting.busy)
+                        }
+                    }
+                }
+                KnowledgeControls(meeting: meeting)
+            }
+            if meeting.projectIssue {
+                Text("プロジェクトを取得できませんでした。指定なしで開始できます。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("選んだブラウザの再生音を取得します。別のタブの音も含まれます。Meet を退出するときは停止してください。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(resumeTarget == nil ? "会議を開始" : "会議を再開", systemImage: "waveform") {
+                meeting.start(resuming: resumeTarget?.id)
+                if meeting.busy { resumeTarget = nil }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity, alignment: .trailing)
+            .disabled(meeting.busy || meeting.browserID == nil || (meeting.loadingProjects && !meeting.projectID.isEmpty))
+        }
+    }
+
+    @ViewBuilder private var problems: some View {
+        if loadFailed { Text("履歴を読み込めませんでした。") }
+        if meeting.saveFailed { Text("履歴を保存できませんでした。必要な回答をコピーしてください。") }
+        if let error = meeting.problem {
+            Text(error).foregroundStyle(.secondary).padding(8)
+            if meeting.needsScreenPermission {
+                Button("画面とシステムオーディオ収録を開く") { settings("Privacy_ScreenCapture") }
+            }
+        }
+    }
+
+    private func settings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { openURL(url) }
+    }
+
+    @ViewBuilder private var liveBar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button { go(active) } label: {
+                    Label(meeting.phase == .running ? "会議中" : meeting.status, systemImage: "waveform.circle.fill")
+                        .foregroundStyle(.green).fontWeight(.semibold)
+                        .contentTransition(.opacity).motion(meeting.status)
+                        .symbolEffect(.pulse, options: .speed(0.45), isActive: !reduced && meeting.phase == .running)
+                }.buttonStyle(.plain).help("進行中の会議に戻る")
+                Text(name(meeting.current)).lineLimit(1)
+                Spacer()
+                if unread > 0 && (destination != active || compactInfo || compactMenu) {
+                    Button("新着 \(unread)") { go(active) }
+                        .contentTransition(.numericText()).motion(unread)
+                }
+                Button(meeting.phase == .starting ? "キャンセル" : "停止", role: .destructive) { meeting.stop() }
+                    .disabled(meeting.phase == .stopping)
+            }
+            if meeting.phase == .running {
+                HStack {
+                    Text(meeting.browsers.first { $0.id == meeting.browserID }?.name ?? "ブラウザ").lineLimit(1)
+                    AudioWaveform(meter: meeting.audioMeter, height: 16, barWidth: 2, spacing: 1)
+                    Spacer()
+                    if let ask = meeting.ask { AskButton(ask: ask).labelStyle(.iconOnly) }
+                    Toggle(isOn: Binding(get: { meeting.microphone }, set: { meeting.setMicrophone($0) })) {
+                        Label("マイク", systemImage: meeting.microphone ? "mic.fill" : "mic.slash")
+                            .contentTransition(.symbolEffect(.replace)).motion(meeting.microphone)
+                    }
+                        .toggleStyle(.switch).controlSize(.small).disabled(meeting.microphoneBusy)
+                        .help("Meet のミュートとは独立")
+                }
+                if meeting.microphone {
+                    Text("Meet のミュートとは独立してマイクを使用中").font(.caption)
+                }
+                if meeting.microphoneProblem {
+                    Button("マイクのアクセス権を確認") { settings("Privacy_Microphone") }
+                }
+                if meeting.status.contains("失敗") || meeting.status.contains("続けています") {
+                    Text(meeting.status).font(.caption)
+                }
+            }
+            problems
+        }.padding(14).motion(unread > 0).motion(meeting.microphone).motion(meeting.phase)
+        Divider()
+    }
+
+    private var decisions: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let list = meeting.followUps {
+                Button { meeting.reviewingFollowUps = true } label: {
+                    HStack {
+                        Label("決定・宿題", systemImage: "checklist")
+                        Spacer()
+                        Text("未確認 \(list.pending.count)件")
+                        Image(systemName: "chevron.right")
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if list.failed || list.missing { Text("抽出できなかった区間があります。").font(.caption) }
+            }
+            ForEach(meeting.items) { FollowUpSummary(item: $0) }
+            if let list = meeting.clarifications {
+                Divider()
+                ClarificationStrip(list: list, compact: false)
+                if !meeting.busy { Text("確認ポイントは履歴に残りません。次の開始・再開、履歴削除、アプリ終了で消えます。").font(.caption) }
+            }
+            if let context = meeting.context { ContextReviewButton(meeting: meeting, context: context) }
+            if meeting.followUps == nil && meeting.items.isEmpty && meeting.clarifications == nil {
+                Text("決定・宿題はありません").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var information: some View {
+        VStack {
+            Picker("表示内容", selection: $tab) {
+                Text("会議情報").tag(0)
+                Text("資料").tag(1)
+                Text("用語").tag(2)
+            }.pickerStyle(.segmented).labelsHidden().padding(12)
+            ZStack(alignment: .top) {
+                ScrollView { decisions.padding() }.opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                KnowledgeSearch(knowledge: meeting.knowledge).opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
+                if tab == 2 {
+                    VStack {
+                        GlossaryStrip(glossary: meeting.glossary)
+                        Button("用語辞書を開く") { showingTerms = true }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).motion(tab)
+    }
+
+    private var review: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                Text("会議の振り返り").font(.title.bold()).reviewEntrance(delay: 0)
+                Text(name(meeting.current)).foregroundStyle(.secondary)
+                Text("質問 \(meeting.current.questions.count)件　決定・宿題 \(meeting.items.count)件")
+                decisions.padding().background(.background, in: .rect(cornerRadius: 14))
+                    .reviewEntrance(delay: 0.06)
+                HStack {
+                    Button("ホームに戻る") { go(.home) }
+                    if !meeting.current.questions.isEmpty || !meeting.items.isEmpty {
+                        Button("会議を再開") { prepare(meeting.current) }.disabled(meeting.saveFailed)
+                    }
+                }.reviewEntrance(delay: 0.12)
+                ForEach(meeting.current.questions) { QuestionCard(row: $0) }
+            }.frame(maxWidth: 740).padding(22).frame(maxWidth: .infinity)
+        }.background(.quaternary.opacity(0.25))
+    }
+}
+
+private extension Destination {
+    var recordID: UUID? {
+        if case .record(let id) = self { return id }
+        return nil
+    }
+}
+
+private struct Transcript: View {
+    let meeting: Meeting
+    @Binding var seen: Int
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var following = true
+    @ViewState private var moving = false
+    @FocusState private var focusedRow: UUID?
+
+    var body: some View {
+        let rows = meeting.current.questions
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    ForEach(rows) { row in
+                        if meeting.resumed && rows.dropFirst(meeting.previousCount).first?.id == row.id { boundary }
+                        QuestionCard(row: row).focused($focusedRow, equals: row.id).transition(Motion.arrival)
+                    }
+                    if meeting.resumed && rows.count == meeting.previousCount { boundary }
+                    Color.clear.frame(height: 1).id("end")
+                }.frame(maxWidth: 740).padding(20).frame(maxWidth: .infinity)
+            }
+            .overlay { if rows.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .motion(rows.count, Motion.layout)
+            .onScrollPhaseChange { _, phase in moving = phase.isScrolling && phase != .animating }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY < 28
+            } action: { _, bottom in
+                if moving || bottom { following = bottom }
+                if bottom { seen = rows.count }
+            }
+            .onChange(of: rows.map { $0.result != nil }, initial: true) { _, _ in
+                if following && focusedRow == nil {
+                    withAnimation(reduced || seen == 0 ? nil : Motion.layout) {
+                        reader.scrollTo("end", anchor: .bottom)
+                    }
+                    seen = rows.count
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !following || (focusedRow != nil && seen < rows.count) {
+                    Button(seen < rows.count ? "新着の質問 \(rows.count - seen)件" : "最新へ", systemImage: "arrow.down") {
+                        focusedRow = nil
+                        following = true
+                        seen = rows.count
+                        withAnimation(reduced ? nil : Motion.layout) { reader.scrollTo("end", anchor: .bottom) }
+                    }.buttonStyle(.borderedProminent).padding()
+                        .contentTransition(.numericText()).motion(rows.count)
+                        .transition(Motion.arrival)
+                }
+            }
+            .motion(!following || (focusedRow != nil && seen < rows.count))
+        }.background(.quaternary.opacity(0.25))
+    }
+
+    private var boundary: some View {
+        Text("ここから再開").font(.caption).frame(maxWidth: .infinity)
+            .foregroundStyle(.secondary)
+    }
+}

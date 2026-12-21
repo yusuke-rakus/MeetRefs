@@ -44,7 +44,15 @@ struct AnswerContent: View {
     @ViewState private var pinError = false
     @ViewState private var copyError = false
 
-    @ViewBuilder var body: some View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Group { answerBody }
+            .motion(row.result != nil)
+            .motion(pinError || copyError)
+    }
+
+    @ViewBuilder private var answerBody: some View {
         switch row.result {
         case let .success(answer):
             VStack(alignment: .leading, spacing: 8) {
@@ -64,6 +72,7 @@ struct AnswerContent: View {
                 }
                 .font(.caption)
                 .controlSize(.small)
+                .transition(.opacity.animation(reduced ? nil : Motion.change.delay(0.06)))
                 if pinError {
                     Text("ピンを更新できませんでした。履歴の保存状態を確認してください。").font(.caption)
                 }
@@ -79,8 +88,8 @@ struct AnswerContent: View {
             Text(reason.message).foregroundStyle(.secondary)
         case nil:
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(row.stage?.label ?? SearchStage.queued.label)
+                SearchDots()
+                Text(row.stage?.label ?? SearchStage.queued.label).contentTransition(.opacity).motion(row.stage?.label)
             }
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -99,6 +108,9 @@ struct AnswerContent: View {
             }
         }
         .labelStyle(.iconOnly)
+        .contentTransition(.symbolEffect(.replace))
+        .symbolEffect(.bounce.down, value: !reduced && pinned)
+        .motion(pinned, Motion.feedback)
         .help(title)
         .fixedSize()
     }
@@ -118,6 +130,7 @@ struct AnswerContent: View {
         } label: {
             if copied {
                 Label("コピーしました", systemImage: "checkmark").labelStyle(.iconOnly)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
             } else {
                 Text("コピー")
             }
@@ -125,6 +138,8 @@ struct AnswerContent: View {
             copy(draft.text)
         }
         .fixedSize()
+        .frame(minWidth: 64)
+        .motion(copied)
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))

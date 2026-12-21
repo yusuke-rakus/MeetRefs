@@ -34,6 +34,7 @@ struct AnswerPanelButton: View {
     let panel: AnswerPanel
     let meeting: Meeting
     @AppStorage(PanelShortcut.preference) private var shortcut = PanelShortcut.m
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var localShortcut: KeyboardShortcut? {
         guard meeting.phase == .running, !panel.shortcutFailed,
@@ -45,6 +46,7 @@ struct AnswerPanelButton: View {
         Button("小窓", systemImage: panel.shortcutFailed ? "exclamationmark.triangle" : "pip") {
             panel.toggle(meeting)
         }
+        .symbolEffect(.bounce, value: !reduced && panel.visible)
         .keyboardShortcut(localShortcut)
         .disabled(meeting.phase != .running)
         .help(panel.shortcutFailed ? "小窓のキーを登録できません。設定で変更してください。" : "回答の小窓を表示・非表示")
@@ -54,6 +56,7 @@ struct AnswerPanelButton: View {
 @Observable @MainActor
 final class AnswerPanel {
     private(set) var shortcutFailed = false
+    private(set) var visible = false
     var selection = PanelSelection()
     @ObservationIgnored private var window: AnswerWindow?
     @ObservationIgnored private var hotKey: PanelHotKey?
@@ -73,6 +76,7 @@ final class AnswerPanel {
         window?.orderOut(nil)
         window?.contentView = nil
         window = nil
+        visible = false
         selection = PanelSelection()
     }
 
@@ -88,6 +92,7 @@ final class AnswerPanel {
     fileprivate func toggle(_ meeting: Meeting) {
         guard meeting.phase == .running, window?.attachedSheet == nil else { return }
         if let window, window.isVisible {
+            visible = false
             window.orderOut(nil)
             return
         }
@@ -100,7 +105,9 @@ final class AnswerPanel {
             panel.setFrameOrigin(NSPoint(x: max(x, frame.minX), y: max(y, frame.minY)))
         }
         // Show without making the panel key. Clicking the panel enables its keyboard controls.
+        panel.animationBehavior = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .none : .utilityWindow
         panel.orderFrontRegardless()
+        visible = true
     }
 }
 
@@ -155,7 +162,7 @@ private final class AnswerWindow: NSPanel, NSWindowDelegate {
               let controller, let meeting else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers.isEmpty, event.keyCode == kVK_Escape {
-            orderOut(nil)
+            controller.toggle(meeting)
             return true
         }
         if let text = firstResponder as? NSTextView, text.isEditable || text.selectedRange().length > 0 {
@@ -233,5 +240,8 @@ private struct PanelContent: View {
             }
         }
         .padding(14)
+        .scaleEffect(controller.visible ? 1 : 0.97)
+        .motion(controller.visible, Motion.feedback)
+        .motion(index)
     }
 }

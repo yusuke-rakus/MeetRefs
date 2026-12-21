@@ -15,7 +15,10 @@ public struct ConversationContext {
     private(set) var lastEviction: ContinuousClock.Instant?
     private var count = 0
 
-    public init(meetingID: UUID) { self.meetingID = meetingID }
+    public init(meetingID: UUID, after: Int = 0) {
+        self.meetingID = meetingID
+        sequence = after
+    }
 
     @discardableResult
     public mutating func append(_ text: String, end: ContinuousClock.Instant) -> Turn {
