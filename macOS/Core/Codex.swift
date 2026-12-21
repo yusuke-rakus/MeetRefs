@@ -83,7 +83,7 @@ public struct Codex: Sendable {
         options += Self.disabled.map { "features.\($0)=false" }
         options += disabledServers.map { "mcp_servers.\($0).enabled=false" }
         if web {
-            options += [#"model="gpt-6.2-sol""#, #"model_reasoning_effort="medium""#]
+            options += [#"model="gpt-6.2-sol""#, #"model_reasoning_effort="low""#]
         }
         return options.flatMap { ["-c", $0] }
     }
