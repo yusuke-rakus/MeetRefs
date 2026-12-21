@@ -108,6 +108,7 @@ public final class FollowUps {
     public init(context: ContextAssistance, studio: StudioSession?) {
         self.context = context
         meetingID = context.conversation.meetingID
+        cursor = (context.conversation.oldestID.map { $0 - 1 } ?? context.conversation.sequence)
         automatic = studio != nil
         guard let studio else { return }
         worker = Task { [weak self] in

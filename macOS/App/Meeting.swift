@@ -31,6 +31,11 @@ final class Meeting {
     }
     var selectedProject: CodexProject? { projects.first { $0.id == projectID } }
     private(set) var current = MeetingRecord()
+    private(set) var priorItems: [FollowUp] = []
+    private(set) var previousCount = 0
+    private(set) var resumed = false
+    private(set) var historyRevision = 0
+    var items: [FollowUp] { priorItems + (followUps?.accepted ?? []) }
     let history: HistoryStore
     let answerPins: AnswerPins
     let glossary = Glossary()
@@ -50,7 +55,12 @@ final class Meeting {
 
     private func saveHistory(at index: Int) {
         do {
-            try history.save(current, changedIndex: saveFailed ? nil : index)
+            // Retry only this run's rows. Older answers must never be rewritten.
+            if saveFailed {
+                try history.save(current, positions: previousCount..<current.questions.count)
+            } else {
+                try history.save(current, changedIndex: index)
+            }
             saveFailed = false
         } catch {
             saveFailed = true
@@ -58,13 +68,18 @@ final class Meeting {
     }
 
     func deleteHistory(_ id: UUID) throws {
-        guard id != current.id || !busy else { return }
+        guard id != current.id || (!busy && !hasPending) else { return }
         try history.remove(id)
+        historyRevision += 1
         answerPins.reload()
         if id == current.id {
             clarifications = nil
             followUps = nil
             current = MeetingRecord()
+            priorItems = []
+            previousCount = 0
+            resumed = false
+            phase = .idle
             saveFailed = false
         }
     }
@@ -128,11 +143,24 @@ final class Meeting {
         }
     }
 
-    func start() {
+    func start(resuming id: UUID? = nil) {
         if hasPending { reviewingFollowUps = true; return }
         guard !busy, !loadingProjects || projectID.isEmpty, let browser = browsers.first(where: { $0.id == browserID }) else { return }
         problem = nil
         needsScreenPermission = false
+        let record: MeetingRecord
+        let items: [FollowUp]
+        do {
+            if let id {
+                (record, items) = try history.resume(id)
+            } else {
+                record = MeetingRecord(projectName: selectedProject?.name)
+                items = []
+            }
+        } catch {
+            problem = "履歴を読み込めなかったため再開できませんでした。"
+            return
+        }
         let provider = QuestionProvider.saved
         let judge: any QuestionSession
         do {
@@ -152,7 +180,10 @@ final class Meeting {
         audioMeter.reset()
         clarifications = nil
         followUps = nil
-        current = MeetingRecord(projectName: selectedProject?.name)
+        current = record
+        priorItems = items
+        previousCount = record.questions.count
+        resumed = id != nil
         knowledge.begin(current.id, project: selectedProject)
         saveFailed = false
         startedAt = nil
@@ -256,7 +287,7 @@ final class Meeting {
             activeSearch = search
             glossary.begin()
             if useContext {
-                let buffer = ContextAssistance(meetingID: current.id)
+                let buffer = ContextAssistance(meetingID: current.id, after: priorItems.map(\.turn).max() ?? 0)
                 context = buffer
                 if clarify { clarifications = Clarifications(context: buffer, judge: judge) }
                 followUps = FollowUps(context: buffer, studio: judge as? StudioSession)
@@ -391,7 +422,8 @@ final class Meeting {
         microphoneBusy = false
         meetingTask = nil
         phase = .stopped
-        status = "停止中"
+        status = "停止済み"
+        historyRevision += 1
         refreshBrowsers()
     }
 

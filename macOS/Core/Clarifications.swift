@@ -52,6 +52,7 @@ public final class Clarifications {
     init(context: ContextAssistance) {
         self.context = context
         meetingID = context.conversation.meetingID
+        cursor = (context.conversation.oldestID.map { $0 - 1 } ?? context.conversation.sequence)
     }
 
     public convenience init?(context: ContextAssistance, judge: any QuestionSession) {

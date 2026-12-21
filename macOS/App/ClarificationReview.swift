@@ -7,6 +7,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 struct ClarificationStrip: View {
     let list: Clarifications
     let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var showing = false
 
     var body: some View {
@@ -19,6 +20,7 @@ struct ClarificationStrip: View {
                 } label: {
                     HStack {
                         Label("確認ポイント", systemImage: "questionmark.bubble")
+                            .symbolEffect(.bounce, value: reduced ? nil : open.last?.id)
                         Spacer()
                         if list.missing || list.problem != nil { Image(systemName: "exclamationmark.triangle") }
                         if !important.isEmpty { Text("重要 \(important.count)件").foregroundStyle(.red) }
@@ -38,6 +40,7 @@ struct ClarificationStrip: View {
                 Divider()
             }
         }
+        .motion(open.map(\.id))
         .sheet(isPresented: $showing) { ClarificationReview(list: list) }
     }
 }
@@ -73,20 +76,21 @@ private struct ClarificationReview: View {
             }
             Picker("状態", selection: $tab) {
                 Text("未解決 \(list.open.count)").tag(0)
-                Text("解決済み \(resolved.count)").tag(1)
+                Label("解決済み \(resolved.count)", systemImage: "checkmark.circle").tag(1)
                 Text("不要 \(ignored.count)").tag(2)
             }.pickerStyle(.segmented).labelsHidden()
             if let problem = list.problem { Label(problem, systemImage: "exclamationmark.triangle") }
             if list.missing { Label("分析できなかった発言があります。", systemImage: "exclamationmark.triangle") }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(rows) { point in card(point) }
+                    ForEach(rows) { point in card(point).transition(Motion.arrival) }
                 }.padding(2)
             }
             .overlay {
                 if rows.isEmpty { Text("該当する確認ポイントはありません").foregroundStyle(.secondary) }
             }
             .id(tab)
+            .motion(rows.map(\.id), Motion.layout)
         }.padding(18).frame(width: 480, height: 490)
     }
 
@@ -98,7 +102,9 @@ private struct ClarificationReview: View {
                         .foregroundStyle(point.priority == .high ? Color.red : point.priority == .medium ? .orange : .secondary)
                     Text(point.kind.rawValue)
                     Spacer()
-                    if point.state != .open { Text(point.state.rawValue) }
+                    if point.state == .manual || point.state == .automatic {
+                        Label(point.state.rawValue, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else if point.state != .open { Text(point.state.rawValue) }
                 }.font(.caption.bold())
                 Text(point.question).font(.headline)
                 Text(point.reason)

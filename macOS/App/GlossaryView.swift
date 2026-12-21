@@ -23,7 +23,7 @@ struct GlossaryStrip: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(headings) { term in
-                            Button(term.name) { selection = term }
+                            Button(term.name) { selection = term }.transition(Motion.arrival)
                                 .controlSize(.small).help(term.meaning)
                         }
                     }
@@ -33,6 +33,7 @@ struct GlossaryStrip: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 36)
+        .motion(headings.map(\.id))
         .background(.background)
         .popover(item: $selection) { selected in
             VStack(alignment: .leading, spacing: 12) {

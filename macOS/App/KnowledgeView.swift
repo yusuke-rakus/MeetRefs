@@ -7,14 +7,10 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct KnowledgeControls: View {
     let meeting: Meeting
-    @ViewState private var showing = false
     private var knowledge: ProjectKnowledge { meeting.knowledge }
 
     var body: some View {
-        if meeting.phase == .running {
-            Button("資料を検索", systemImage: "doc.text.magnifyingglass") { showing = true }
-                .sheet(isPresented: $showing) { KnowledgeSearch(knowledge: knowledge) }
-        } else if !meeting.busy, let project = meeting.selectedProject {
+        if !meeting.busy, let project = meeting.selectedProject {
             HStack {
                 Button("参照資料を追加", systemImage: "doc.badge.plus") {
                     let panel = NSOpenPanel()
@@ -60,9 +56,8 @@ private struct DocumentList: View {
     }
 }
 
-private struct KnowledgeSearch: View {
+struct KnowledgeSearch: View {
     @Bindable var knowledge: ProjectKnowledge
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -72,7 +67,6 @@ private struct KnowledgeSearch: View {
                 }
                 Text("資料を検索").font(.title2.bold())
                 Spacer()
-                Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let source = knowledge.source {
                 Text(location(source.hit)).font(.headline)
@@ -123,8 +117,7 @@ private struct KnowledgeSearch: View {
                 }
             }
         }
-        .padding(20).frame(width: 520, height: 500, alignment: .topLeading)
-        .onDisappear { knowledge.closeSource() }
+        .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func location(_ hit: KnowledgeHit) -> String {

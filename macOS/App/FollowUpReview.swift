@@ -33,17 +33,24 @@ struct FollowUpReview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(list.pending) { draft in
-                        FollowUpEditor(meeting: meeting, list: list, draft: draft)
+                        FollowUpEditor(meeting: meeting, list: list, draft: draft).transition(Motion.arrival)
                     }
                     if !list.accepted.isEmpty {
-                        Text("採用済み").font(.headline)
-                        ForEach(list.accepted) { item in FollowUpSummary(item: item) }
+                        Label("採用済み", systemImage: "checkmark.circle.fill").font(.headline)
+                        ForEach(list.accepted) { item in
+                            HStack(alignment: .top) {
+                                Image(systemName: "checkmark").foregroundStyle(.green)
+                                FollowUpSummary(item: item)
+                            }.transition(Motion.arrival)
+                        }
                     }
                     if list.pending.isEmpty && list.accepted.isEmpty {
                         ContentUnavailableView("候補はありません", systemImage: "checklist")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .motion(list.pending.map(\.id), Motion.layout)
+            .motion(list.accepted.map(\.id))
             if !meeting.busy && !list.pending.isEmpty {
                 Button("未確認分をすべて破棄", role: .destructive) { discarding = true }
                     .alert("未確認の候補を破棄しますか？", isPresented: $discarding) {
@@ -114,6 +121,7 @@ private struct FollowUpEditor: View {
                 }.buttonStyle(.borderedProminent).disabled(!item.valid)
             }
         }
+        .motion(failed)
         .textFieldStyle(.roundedBorder)
         .padding(14).background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
     }
