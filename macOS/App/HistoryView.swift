@@ -317,7 +317,7 @@ struct HistoryView: View {
                                         in: .rect(cornerRadius: 12))
                             .id(row.id)
                     }
-                }.padding()
+                }.frame(maxWidth: 740).padding().frame(maxWidth: .infinity)
             }
             .id(record.id)
             .background(.quaternary.opacity(0.20))

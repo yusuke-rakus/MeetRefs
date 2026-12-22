@@ -26,7 +26,8 @@ struct MeetingView: View {
     @ViewState private var compactInfo = false
     @ViewState private var tab = 0
     @ViewState private var seen = 0
-    @ViewState private var collapsed = Set<String>()
+    @ViewState private var collapsed = Set<ProjectRowID>()
+    @ViewState private var hoveredProject: ProjectRowID?
 
     private var active: Destination { .record(meeting.current.id) }
     private var unread: Int { max(0, meeting.current.questions.count - seen) }
@@ -167,8 +168,61 @@ struct MeetingView: View {
             .transition(Motion.arrival)
     }
 
+    private enum ProjectRowID: Hashable {
+        case project(String)
+        case history(String)
+    }
+
+    private func projectRow(_ id: ProjectRowID, title: String, records: [MeetingRecord]) -> some View {
+        let expanded = Binding(get: { !collapsed.contains(id) }, set: { open in
+            if open { collapsed.remove(id) } else { collapsed.insert(id) }
+        })
+        return DisclosureGroup(isExpanded: expanded) {
+            if records.isEmpty {
+                Text(loadFailed ? "履歴を読み込めませんでした" : "履歴なし")
+                    .font(.caption).foregroundStyle(.secondary).padding(8)
+            } else {
+                ForEach(records) { record in
+                    link(.record(record.id), record.started.formatted(date: .numeric, time: .shortened), "bubble.left")
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Button { expanded.wrappedValue.toggle() } label: {
+                    Label(title, systemImage: expanded.wrappedValue ? "folder.fill" : "folder")
+                        .contentTransition(.symbolEffect(.replace)).fontWeight(.medium).lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(title)
+                if case let .project(projectID) = id, hoveredProject == id, !meeting.busy {
+                    Button {
+                        if meeting.hasPending { meeting.reviewingFollowUps = true; return }
+                        meeting.projectID = projectID
+                        go(.home)
+                        meeting.start()
+                    } label: {
+                        Image(systemName: "play.circle.fill").foregroundStyle(.tint)
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(title)で会議を開始")
+                    .help(meeting.browserID == nil ? "ブラウザを開いてください" : "\(title)で会議を開始")
+                    .disabled(meeting.browserID == nil || meeting.loadingProjects)
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { hoveredProject = id }
+                else if hoveredProject == id { hoveredProject = nil }
+            }
+        }.padding(.horizontal, 6)
+    }
+
     private var navigation: some View {
         let groups = Dictionary(grouping: sessions, by: \.projectName)
+        let projects = Dictionary(grouping: meeting.projects, by: \.name)
+        let names = Set(projects.keys).union(groups.keys.compactMap { $0 }).sorted()
         return VStack(alignment: .leading, spacing: 3) {
             link(.home, "ホーム", "house")
             link(.search, "会議履歴を検索", "magnifyingglass")
@@ -177,19 +231,19 @@ struct MeetingView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     Text("プロジェクト").font(.caption.bold()).foregroundStyle(.secondary).padding(8)
-                    ForEach(groups.keys.compactMap { $0 }.sorted(), id: \.self) { project in
-                        DisclosureGroup(isExpanded: Binding(get: { !collapsed.contains(project) }, set: { open in
-                            if open { collapsed.remove(project) } else { collapsed.insert(project) }
-                        })) {
-                            ForEach(groups[project] ?? []) { record in
-                                link(.record(record.id), record.started.formatted(date: .numeric, time: .shortened), "bubble.left")
-                            }
-                        } label: {
-                            Label(project, systemImage: collapsed.contains(project) ? "folder" : "folder.fill")
-                                .contentTransition(.symbolEffect(.replace)).fontWeight(.medium).lineLimit(1)
-                        }.padding(.horizontal, 6)
+                    ForEach(names, id: \.self) { name in
+                        let matches = projects[name] ?? []
+                        let history = groups[name] ?? []
+                        ForEach(matches) { project in
+                            let title = matches.count > 1 ? "\(name)（\(project.id)）" : name
+                            projectRow(.project(project.id), title: title, records: matches.count == 1 ? history : [])
+                        }
+                        // Saved meetings only identify a project by name.
+                        if matches.count != 1 && !history.isEmpty {
+                            projectRow(.history(name), title: matches.isEmpty ? name : "\(name)（同名の履歴）", records: history)
+                        }
                     }
-                    if groups.count == 0 || groups.keys.allSatisfy({ $0 == nil }) {
+                    if names.isEmpty && !meeting.loadingProjects {
                         Text("プロジェクトを指定した会議がここに表示されます。")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
                     }
