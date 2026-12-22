@@ -8,6 +8,10 @@ private enum Destination: Hashable {
     case home, search, pins, settings, record(UUID)
 }
 
+private enum TranscriptEntry: Hashable {
+    case question(UUID), point(Int)
+}
+
 struct MeetingView: View {
     @Bindable var meeting: Meeting
     @Binding var settingsRequested: Bool
@@ -26,6 +30,7 @@ struct MeetingView: View {
     @ViewState private var compactInfo = false
     @ViewState private var tab = 0
     @ViewState private var seen = 0
+    @ViewState private var transcriptEntries: [TranscriptEntry] = []
     private typealias ProjectRowID = MeetingPreferences.ProjectRowID
     @ViewState private var hoveredProject: ProjectRowID?
 
@@ -117,6 +122,7 @@ struct MeetingView: View {
             if phase == .starting {
                 go(active)
                 seen = meeting.previousCount
+                transcriptEntries = []
                 tab = 0
             } else if phase == .stopped {
                 go(active)
@@ -299,7 +305,7 @@ struct MeetingView: View {
             if meeting.busy {
                 HStack(spacing: 0) {
                     if !narrow || !compactInfo {
-                        Transcript(meeting: meeting, seen: $seen)
+                        Transcript(meeting: meeting, seen: $seen, entries: $transcriptEntries)
                     }
                     if narrow ? compactInfo : inspector {
                         Divider()
@@ -531,25 +537,52 @@ private extension Destination {
 private struct Transcript: View {
     let meeting: Meeting
     @Binding var seen: Int
+    @Binding var entries: [TranscriptEntry]
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var following = true
     @ViewState private var moving = false
     @FocusState private var focusedRow: UUID?
+    @ViewState private var seenPoints = Set<Int>()
+
+    private func syncEntries() {
+        let questions = meeting.current.questions.map { TranscriptEntry.question($0.id) }
+        let points = (meeting.clarifications?.points ?? []).map { TranscriptEntry.point($0.id) }
+        let available = Set(questions + points)
+        entries.removeAll { !available.contains($0) }
+        let existing = Set(entries)
+        entries.append(contentsOf: (questions + points).filter { !existing.contains($0) })
+    }
 
     var body: some View {
         let rows = meeting.current.questions
+        let points = meeting.clarifications?.points ?? []
         ScrollViewReader { reader in
+            VStack(spacing: 0) {
+            if let list = meeting.clarifications {
+                ClarificationStrip(list: list, compact: false)
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                Divider()
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    ForEach(rows) { row in
+                    ForEach(entries, id: \.self) { entry in
+                        switch entry {
+                        case .question(let id):
+                        if let row = rows.first(where: { $0.id == id }) {
                         if meeting.resumed && rows.dropFirst(meeting.previousCount).first?.id == row.id { boundary }
                         QuestionCard(row: row).focused($focusedRow, equals: row.id).transition(Motion.arrival)
+                        }
+                        case .point(let id):
+                        if let list = meeting.clarifications, let point = points.first(where: { $0.id == id }) {
+                            ClarificationCard(list: list, point: point).transition(Motion.arrival)
+                        }
+                        }
                     }
                     if meeting.resumed && rows.count == meeting.previousCount { boundary }
                     Color.clear.frame(height: 1).id("end")
                 }.frame(maxWidth: 740).padding(20).frame(maxWidth: .infinity)
             }
-            .overlay { if rows.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
+            .overlay { if rows.isEmpty && points.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .motion(rows.count, Motion.layout)
             .onScrollPhaseChange { _, phase in moving = phase.isScrolling && phase != .animating }
@@ -557,7 +590,7 @@ private struct Transcript: View {
                 geometry.contentSize.height - geometry.visibleRect.maxY < 28
             } action: { _, bottom in
                 if moving || bottom { following = bottom }
-                if bottom { seen = rows.count }
+                if bottom { seen = rows.count; seenPoints = Set(points.map(\.id)) }
             }
             .onChange(of: rows.map { $0.result != nil }, initial: true) { _, _ in
                 if following && focusedRow == nil {
@@ -567,19 +600,31 @@ private struct Transcript: View {
                     seen = rows.count
                 }
             }
+            .onChange(of: rows.map(\.id), initial: true) { _, _ in syncEntries() }
+            .onChange(of: points.map(\.id), initial: true) { _, _ in
+                syncEntries()
+                if following && focusedRow == nil {
+                    withAnimation(reduced ? nil : Motion.layout) { reader.scrollTo("end", anchor: .bottom) }
+                    seenPoints = Set(points.map(\.id))
+                }
+            }
             .overlay(alignment: .bottom) {
-                if !following || (focusedRow != nil && seen < rows.count) {
-                    Button(seen < rows.count ? "新着の質問 \(rows.count - seen)件" : "最新へ", systemImage: "arrow.down") {
+                let unreadPoints = points.filter { !seenPoints.contains($0.id) }.count
+                let unreadTotal = max(0, rows.count - seen) + unreadPoints
+                if !following || (focusedRow != nil && unreadTotal > 0) {
+                    Button(unreadTotal > 0 ? "新着 \(unreadTotal)件" : "最新へ", systemImage: "arrow.down") {
                         focusedRow = nil
                         following = true
                         seen = rows.count
+                        seenPoints = Set(points.map(\.id))
                         withAnimation(reduced ? nil : Motion.layout) { reader.scrollTo("end", anchor: .bottom) }
                     }.buttonStyle(.borderedProminent).padding()
                         .contentTransition(.numericText()).motion(rows.count)
                         .transition(Motion.arrival)
                 }
             }
-            .motion(!following || (focusedRow != nil && seen < rows.count))
+            .motion(!following || focusedRow != nil)
+            }
         }.background(.quaternary.opacity(0.25))
     }
 
