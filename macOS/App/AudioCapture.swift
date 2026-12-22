@@ -10,6 +10,7 @@ import Speech
 struct Browser: Identifiable, Hashable {
     let id: pid_t
     let name: String
+    let bundleID: String
 
     @MainActor static func running() -> [Browser] {
         let browsers: Set<String> = [
@@ -22,7 +23,7 @@ struct Browser: Identifiable, Hashable {
         ]
         return NSWorkspace.shared.runningApplications.compactMap { app in
             guard let bundle = app.bundleIdentifier, browsers.contains(bundle) else { return nil }
-            return Browser(id: app.processIdentifier, name: app.localizedName ?? bundle)
+            return Browser(id: app.processIdentifier, name: app.localizedName ?? bundle, bundleID: bundle)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

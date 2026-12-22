@@ -45,7 +45,7 @@ struct ClarificationStrip: View {
     }
 }
 
-private struct PointActions: View {
+struct PointActions: View {
     let list: Clarifications
     let point: ClarificationPoint
 
@@ -55,6 +55,41 @@ private struct PointActions: View {
             Button("不要") { list.mark(point.id, as: .dismissed) }
         } else {
             Button("未解決に戻す") { list.mark(point.id, as: .open) }
+        }
+    }
+}
+
+struct ClarificationCard: View {
+    let list: Clarifications
+    let point: ClarificationPoint
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("確認ポイント · AI の提案", systemImage: "questionmark.bubble.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                Spacer()
+                Text(point.state == .open ? point.kind.rawValue : point.state.rawValue)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(point.question).font(.headline).textSelection(.enabled)
+            Text(point.reason).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("発言  「\(point.evidence.quote)」")
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            HStack {
+                Button("質問をコピー") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(point.question, forType: .string)
+                }
+                Spacer()
+                PointActions(list: list, point: point)
+            }.controlSize(.small)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: .rect(cornerRadius: 14))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2).fill(.tint).frame(width: 3).padding(.vertical, 16)
         }
     }
 }

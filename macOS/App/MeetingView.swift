@@ -8,6 +8,10 @@ private enum Destination: Hashable {
     case home, search, pins, settings, record(UUID)
 }
 
+private enum TranscriptEntry: Hashable {
+    case question(UUID), point(Int)
+}
+
 struct MeetingView: View {
     @Bindable var meeting: Meeting
     @Binding var settingsRequested: Bool
@@ -26,7 +30,8 @@ struct MeetingView: View {
     @ViewState private var compactInfo = false
     @ViewState private var tab = 0
     @ViewState private var seen = 0
-    @ViewState private var collapsed = Set<ProjectRowID>()
+    @ViewState private var transcriptEntries: [TranscriptEntry] = []
+    private typealias ProjectRowID = MeetingPreferences.ProjectRowID
     @ViewState private var hoveredProject: ProjectRowID?
 
     private var active: Destination { .record(meeting.current.id) }
@@ -117,6 +122,7 @@ struct MeetingView: View {
             if phase == .starting {
                 go(active)
                 seen = meeting.previousCount
+                transcriptEntries = []
                 tab = 0
             } else if phase == .stopped {
                 go(active)
@@ -168,15 +174,11 @@ struct MeetingView: View {
             .transition(Motion.arrival)
     }
 
-    private enum ProjectRowID: Hashable {
-        case project(String)
-        case history(String)
-    }
-
     private func projectRow(_ id: ProjectRowID, title: String, records: [MeetingRecord]) -> some View {
-        let expanded = Binding(get: { !collapsed.contains(id) }, set: { open in
-            if open { collapsed.remove(id) } else { collapsed.insert(id) }
-        })
+        let expanded = Binding(
+            get: { !meeting.preferences.collapsed.contains(id) },
+            set: { meeting.preferences.setExpanded($0, for: id) }
+        )
         return DisclosureGroup(isExpanded: expanded) {
             if records.isEmpty {
                 Text(loadFailed ? "履歴を読み込めませんでした" : "履歴なし")
@@ -198,7 +200,7 @@ struct MeetingView: View {
                 if case let .project(projectID) = id, hoveredProject == id, !meeting.busy {
                     Button {
                         if meeting.hasPending { meeting.reviewingFollowUps = true; return }
-                        meeting.projectID = projectID
+                        meeting.selectProject(projectID)
                         go(.home)
                         meeting.start()
                     } label: {
@@ -261,7 +263,7 @@ struct MeetingView: View {
             link(.settings, "設定", "gearshape")
         }.padding(12).background(.bar)
             .motion(destination, Motion.layout)
-            .motion(collapsed, Motion.layout)
+            .motion(meeting.preferences.collapsed, Motion.layout)
             .motion(sessions.map(\.id), Motion.layout)
     }
 
@@ -303,7 +305,7 @@ struct MeetingView: View {
             if meeting.busy {
                 HStack(spacing: 0) {
                     if !narrow || !compactInfo {
-                        Transcript(meeting: meeting, seen: $seen)
+                        Transcript(meeting: meeting, seen: $seen, entries: $transcriptEntries)
                     }
                     if narrow ? compactInfo : inspector {
                         Divider()
@@ -342,7 +344,7 @@ struct MeetingView: View {
     private func setupFields(projects: [CodexProject]) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             LabeledContent("ブラウザ") {
-                Picker("ブラウザ", selection: $meeting.browserID) {
+                Picker("ブラウザ", selection: Binding(get: { meeting.browserID }, set: { meeting.selectBrowser($0) })) {
                     if meeting.browsers.isEmpty { Text("ブラウザを開いてください").tag(nil as pid_t?) }
                     ForEach(meeting.browsers) { browser in
                         Text(browser.name).tag(browser.id as pid_t?)
@@ -355,7 +357,7 @@ struct MeetingView: View {
             if resumeTarget == nil || !projects.isEmpty {
                 LabeledContent(resumeTarget == nil ? "プロジェクト（任意）" : "資料の参照先（任意）") {
                     HStack(spacing: 8) {
-                        Picker("プロジェクト", selection: $meeting.projectID) {
+                        Picker("プロジェクト", selection: Binding(get: { meeting.projectID }, set: { meeting.selectProject($0) })) {
                             Text("指定なし").tag("")
                             ForEach(projects) { project in
                                 let duplicate = projects.contains { $0.name == project.name && $0.id != project.id }
@@ -535,25 +537,52 @@ private extension Destination {
 private struct Transcript: View {
     let meeting: Meeting
     @Binding var seen: Int
+    @Binding var entries: [TranscriptEntry]
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var following = true
     @ViewState private var moving = false
     @FocusState private var focusedRow: UUID?
+    @ViewState private var seenPoints = Set<Int>()
+
+    private func syncEntries() {
+        let questions = meeting.current.questions.map { TranscriptEntry.question($0.id) }
+        let points = (meeting.clarifications?.points ?? []).map { TranscriptEntry.point($0.id) }
+        let available = Set(questions + points)
+        entries.removeAll { !available.contains($0) }
+        let existing = Set(entries)
+        entries.append(contentsOf: (questions + points).filter { !existing.contains($0) })
+    }
 
     var body: some View {
         let rows = meeting.current.questions
+        let points = meeting.clarifications?.points ?? []
         ScrollViewReader { reader in
+            VStack(spacing: 0) {
+            if let list = meeting.clarifications {
+                ClarificationStrip(list: list, compact: false)
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                Divider()
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    ForEach(rows) { row in
+                    ForEach(entries, id: \.self) { entry in
+                        switch entry {
+                        case .question(let id):
+                        if let row = rows.first(where: { $0.id == id }) {
                         if meeting.resumed && rows.dropFirst(meeting.previousCount).first?.id == row.id { boundary }
                         QuestionCard(row: row).focused($focusedRow, equals: row.id).transition(Motion.arrival)
+                        }
+                        case .point(let id):
+                        if let list = meeting.clarifications, let point = points.first(where: { $0.id == id }) {
+                            ClarificationCard(list: list, point: point).transition(Motion.arrival)
+                        }
+                        }
                     }
                     if meeting.resumed && rows.count == meeting.previousCount { boundary }
                     Color.clear.frame(height: 1).id("end")
                 }.frame(maxWidth: 740).padding(20).frame(maxWidth: .infinity)
             }
-            .overlay { if rows.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
+            .overlay { if rows.isEmpty && points.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .motion(rows.count, Motion.layout)
             .onScrollPhaseChange { _, phase in moving = phase.isScrolling && phase != .animating }
@@ -561,7 +590,7 @@ private struct Transcript: View {
                 geometry.contentSize.height - geometry.visibleRect.maxY < 28
             } action: { _, bottom in
                 if moving || bottom { following = bottom }
-                if bottom { seen = rows.count }
+                if bottom { seen = rows.count; seenPoints = Set(points.map(\.id)) }
             }
             .onChange(of: rows.map { $0.result != nil }, initial: true) { _, _ in
                 if following && focusedRow == nil {
@@ -571,19 +600,31 @@ private struct Transcript: View {
                     seen = rows.count
                 }
             }
+            .onChange(of: rows.map(\.id), initial: true) { _, _ in syncEntries() }
+            .onChange(of: points.map(\.id), initial: true) { _, _ in
+                syncEntries()
+                if following && focusedRow == nil {
+                    withAnimation(reduced ? nil : Motion.layout) { reader.scrollTo("end", anchor: .bottom) }
+                    seenPoints = Set(points.map(\.id))
+                }
+            }
             .overlay(alignment: .bottom) {
-                if !following || (focusedRow != nil && seen < rows.count) {
-                    Button(seen < rows.count ? "新着の質問 \(rows.count - seen)件" : "最新へ", systemImage: "arrow.down") {
+                let unreadPoints = points.filter { !seenPoints.contains($0.id) }.count
+                let unreadTotal = max(0, rows.count - seen) + unreadPoints
+                if !following || (focusedRow != nil && unreadTotal > 0) {
+                    Button(unreadTotal > 0 ? "新着 \(unreadTotal)件" : "最新へ", systemImage: "arrow.down") {
                         focusedRow = nil
                         following = true
                         seen = rows.count
+                        seenPoints = Set(points.map(\.id))
                         withAnimation(reduced ? nil : Motion.layout) { reader.scrollTo("end", anchor: .bottom) }
                     }.buttonStyle(.borderedProminent).padding()
                         .contentTransition(.numericText()).motion(rows.count)
                         .transition(Motion.arrival)
                 }
             }
-            .motion(!following || (focusedRow != nil && seen < rows.count))
+            .motion(!following || focusedRow != nil)
+            }
         }.background(.quaternary.opacity(0.25))
     }
 
