@@ -106,6 +106,8 @@ LM Studio の「自動」は `qwen/qwen3-4b-2507` を使います。別の JSON 
 <details>
 <summary>保存先とローカル処理の範囲</summary>
 
+選択したブラウザとプロジェクトの識別子、サイドバーの各プロジェクトの開閉状態は macOS のアプリ設定（`UserDefaults`）に保存し、次回起動時に復元します。ブラウザが起動していない場合は利用可能なブラウザを表示し、保存したブラウザを起動すると再選択します。これらの設定は会議を削除しても残ります。
+
 履歴は `~/Library/Application Support/Meet Docs/History/history.sqlite` に保存し、アプリ独自の暗号化は行いません。プロジェクト名、処理時間、失敗理由も記録します。個人辞書と用語の非表示設定は会議を削除しても残ります。
 
 資料検索と用語の照合は Mac 内で行います。資料の本文・パス・検索語は AI に送らず、履歴にも残しません。会議で読み上げた内容には通常の発話と同じ送信条件が適用されます。OpenAI API には `store: false` を指定します。[OpenAI 側のデータ保持条件](https://developers.openai.com/api/docs/guides/your-data)も確認してください。

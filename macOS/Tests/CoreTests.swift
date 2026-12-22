@@ -246,3 +246,26 @@ private actor InvocationList {
     #expect(try reopened.questions(for: first.id).isEmpty)
     #expect(try store.meetings().map(\.id) == [second.id])
 }
+
+@Test @MainActor func meetingPreferencesRestoreSelectionsAndIndependentRows() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = MeetingPreferences(defaults: defaults)
+    settings.browserBundleID = "com.example.browser"
+    settings.projectID = "A"
+    settings.setExpanded(false, for: .project("A"))
+    settings.setExpanded(false, for: .history("A"))
+    settings.setExpanded(true, for: .project("A"))
+
+    let restored = MeetingPreferences(defaults: defaults)
+    #expect(restored.browserBundleID == "com.example.browser")
+    #expect(restored.projectID == "A")
+    #expect(restored.collapsed == [.history("A")])
+    restored.projectID = ""
+    restored.setExpanded(true, for: .history("A"))
+    let cleared = MeetingPreferences(defaults: defaults)
+    #expect(cleared.projectID.isEmpty)
+    #expect(cleared.collapsed.isEmpty)
+    #expect(cleared.browserBundleID == "com.example.browser")
+}

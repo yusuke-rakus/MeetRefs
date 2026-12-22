@@ -26,7 +26,7 @@ struct MeetingView: View {
     @ViewState private var compactInfo = false
     @ViewState private var tab = 0
     @ViewState private var seen = 0
-    @ViewState private var collapsed = Set<ProjectRowID>()
+    private typealias ProjectRowID = MeetingPreferences.ProjectRowID
     @ViewState private var hoveredProject: ProjectRowID?
 
     private var active: Destination { .record(meeting.current.id) }
@@ -168,15 +168,11 @@ struct MeetingView: View {
             .transition(Motion.arrival)
     }
 
-    private enum ProjectRowID: Hashable {
-        case project(String)
-        case history(String)
-    }
-
     private func projectRow(_ id: ProjectRowID, title: String, records: [MeetingRecord]) -> some View {
-        let expanded = Binding(get: { !collapsed.contains(id) }, set: { open in
-            if open { collapsed.remove(id) } else { collapsed.insert(id) }
-        })
+        let expanded = Binding(
+            get: { !meeting.preferences.collapsed.contains(id) },
+            set: { meeting.preferences.setExpanded($0, for: id) }
+        )
         return DisclosureGroup(isExpanded: expanded) {
             if records.isEmpty {
                 Text(loadFailed ? "履歴を読み込めませんでした" : "履歴なし")
@@ -198,7 +194,7 @@ struct MeetingView: View {
                 if case let .project(projectID) = id, hoveredProject == id, !meeting.busy {
                     Button {
                         if meeting.hasPending { meeting.reviewingFollowUps = true; return }
-                        meeting.projectID = projectID
+                        meeting.selectProject(projectID)
                         go(.home)
                         meeting.start()
                     } label: {
@@ -261,7 +257,7 @@ struct MeetingView: View {
             link(.settings, "設定", "gearshape")
         }.padding(12).background(.bar)
             .motion(destination, Motion.layout)
-            .motion(collapsed, Motion.layout)
+            .motion(meeting.preferences.collapsed, Motion.layout)
             .motion(sessions.map(\.id), Motion.layout)
     }
 
@@ -342,7 +338,7 @@ struct MeetingView: View {
     private func setupFields(projects: [CodexProject]) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             LabeledContent("ブラウザ") {
-                Picker("ブラウザ", selection: $meeting.browserID) {
+                Picker("ブラウザ", selection: Binding(get: { meeting.browserID }, set: { meeting.selectBrowser($0) })) {
                     if meeting.browsers.isEmpty { Text("ブラウザを開いてください").tag(nil as pid_t?) }
                     ForEach(meeting.browsers) { browser in
                         Text(browser.name).tag(browser.id as pid_t?)
@@ -355,7 +351,7 @@ struct MeetingView: View {
             if resumeTarget == nil || !projects.isEmpty {
                 LabeledContent(resumeTarget == nil ? "プロジェクト（任意）" : "資料の参照先（任意）") {
                     HStack(spacing: 8) {
-                        Picker("プロジェクト", selection: $meeting.projectID) {
+                        Picker("プロジェクト", selection: Binding(get: { meeting.projectID }, set: { meeting.selectProject($0) })) {
                             Text("指定なし").tag("")
                             ForEach(projects) { project in
                                 let duplicate = projects.contains { $0.name == project.name && $0.id != project.id }

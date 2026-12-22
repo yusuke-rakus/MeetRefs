@@ -47,6 +47,7 @@ final class Meeting {
     private(set) var context: ContextAssistance?
     @ObservationIgnored private var activeSearch: MeetingSearch?
     private(set) var saveFailed = false
+    let preferences = MeetingPreferences()
 
     init(history: HistoryStore = HistoryStore()) {
         self.history = history
@@ -104,12 +105,26 @@ final class Meeting {
 
     var busy: Bool { phase == .starting || phase == .running || phase == .stopping }
 
+    func selectBrowser(_ id: pid_t?) {
+        guard let browser = browsers.first(where: { $0.id == id }) else { return }
+        browserID = browser.id
+        preferences.browserBundleID = browser.bundleID
+    }
+
+    func selectProject(_ id: String) {
+        projectID = id
+        preferences.projectID = id
+    }
+
     func refreshBrowsers() {
         browsers = Browser.running()
         if busy {
             if let browserID, !browsers.contains(where: { $0.id == browserID }) {
                 stop(message: "対象のブラウザが終了しました。")
             }
+        } else if let preferredBrowser = preferences.browserBundleID,
+                  let preferred = browsers.first(where: { $0.bundleID == preferredBrowser }) {
+            browserID = preferred.id
         } else if browserID == nil || !browsers.contains(where: { $0.id == browserID }) {
             browserID = browsers.first?.id
         }
@@ -128,7 +143,8 @@ final class Meeting {
                     knowledge.reset()
                 }
                 self.projects = projects
-                if !projects.contains(where: { $0.id == projectID }) { projectID = "" }
+                let candidate = projectID.isEmpty ? preferences.projectID : projectID
+                projectID = projects.contains { $0.id == candidate } ? candidate : ""
                 loadingProjects = false
             } catch is CancellationError {
                 return
