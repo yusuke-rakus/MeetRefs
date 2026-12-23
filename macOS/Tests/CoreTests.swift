@@ -247,6 +247,24 @@ private actor InvocationList {
     #expect(try store.meetings().map(\.id) == [second.id])
 }
 
+@Test @MainActor func sidebarOrderSurvivesReloadAndMissingProjects() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = MeetingPreferences(defaults: defaults)
+    let rows: [MeetingPreferences.ProjectRowID] = [.project("A"), .history("A"), .project("B")]
+    #expect(settings.orderedProjects(rows) == rows)
+    settings.moveProject(.project("A"), to: .project("B"), in: rows)
+
+    let restored = MeetingPreferences(defaults: defaults)
+    #expect(restored.orderedProjects(rows) == [.history("A"), .project("B"), .project("A")])
+    let partial = restored.orderedProjects([.project("A"), .history("A"), .project("C")])
+    #expect(partial == [.history("A"), .project("A"), .project("C")])
+    restored.moveProject(.project("C"), to: .history("A"), in: partial)
+    #expect(MeetingPreferences(defaults: defaults).orderedProjects(rows + [.project("C")]) ==
+        [.project("C"), .project("B"), .history("A"), .project("A")])
+}
+
 @Test @MainActor func meetingPreferencesRestoreSelectionsAndIndependentRows() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

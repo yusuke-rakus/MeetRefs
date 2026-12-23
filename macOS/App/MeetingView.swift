@@ -1,6 +1,21 @@
 import AppKit
 import MeetDocsCore
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct ProjectDrag: Codable, Transferable {
+    let id: MeetingPreferences.ProjectRowID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .json).visibility(.ownProcess)
+    }
+}
+
+private struct SidebarProject: Identifiable {
+    let id: MeetingPreferences.ProjectRowID
+    let title: String
+    let records: [MeetingRecord]
+}
 
 private typealias ViewState<Value> = SwiftUI.State<Value>
 
@@ -174,7 +189,7 @@ struct MeetingView: View {
             .transition(Motion.arrival)
     }
 
-    private func projectRow(_ id: ProjectRowID, title: String, records: [MeetingRecord]) -> some View {
+    private func projectRow(_ id: ProjectRowID, title: String, records: [MeetingRecord], order: [ProjectRowID]) -> some View {
         let expanded = Binding(
             get: { !meeting.preferences.collapsed.contains(id) },
             set: { meeting.preferences.setExpanded($0, for: id) }
@@ -197,6 +212,17 @@ struct MeetingView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help(title)
+                .draggable(ProjectDrag(id: id)) { Label(title, systemImage: "folder").padding(6) }
+                .contextMenu {
+                    if let index = order.firstIndex(of: id) {
+                        Button("上へ移動", systemImage: "arrow.up") {
+                            meeting.preferences.moveProject(id, to: order[index - 1], in: order)
+                        }.disabled(index == 0)
+                        Button("下へ移動", systemImage: "arrow.down") {
+                            meeting.preferences.moveProject(id, to: order[index + 1], in: order)
+                        }.disabled(index == order.count - 1)
+                    }
+                }
                 if case let .project(projectID) = id, hoveredProject == id, !meeting.busy {
                     Button {
                         if meeting.hasPending { meeting.reviewingFollowUps = true; return }
@@ -219,12 +245,38 @@ struct MeetingView: View {
                 else if hoveredProject == id { hoveredProject = nil }
             }
         }.padding(.horizontal, 6)
+            .dropDestination(for: ProjectDrag.self) { items, _ in
+                if let source = items.first?.id {
+                    meeting.preferences.moveProject(source, to: id, in: order)
+                }
+            }
     }
 
-    private var navigation: some View {
+    private var sidebarProjects: [SidebarProject] {
         let groups = Dictionary(grouping: sessions, by: \.projectName)
         let projects = Dictionary(grouping: meeting.projects, by: \.name)
         let names = Set(projects.keys).union(groups.keys.compactMap { $0 }).sorted()
+        return names.flatMap { name in
+            let matches = projects[name] ?? []
+            let history = groups[name] ?? []
+            var rows = matches.map { project in
+                let title = matches.count > 1 ? "\(name)（\(project.id)）" : name
+                return SidebarProject(id: .project(project.id), title: title, records: matches.count == 1 ? history : [])
+            }
+            // Saved meetings only identify a project by name.
+            if matches.count != 1 && !history.isEmpty {
+                let title = matches.isEmpty ? name : "\(name)（同名の履歴）"
+                rows.append(SidebarProject(id: .history(name), title: title, records: history))
+            }
+            return rows
+        }
+    }
+
+    private var navigation: some View {
+        var seenIDs = Set<ProjectRowID>()
+        let rows = sidebarProjects.filter { seenIDs.insert($0.id).inserted }
+        let order = meeting.preferences.orderedProjects(rows.map(\.id))
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         return VStack(alignment: .leading, spacing: 3) {
             link(.home, "ホーム", "house")
                 .focusEffectDisabled()
@@ -234,23 +286,17 @@ struct MeetingView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     Text("プロジェクト").font(.caption.bold()).foregroundStyle(.secondary).padding(8)
-                    ForEach(names, id: \.self) { name in
-                        let matches = projects[name] ?? []
-                        let history = groups[name] ?? []
-                        ForEach(matches) { project in
-                            let title = matches.count > 1 ? "\(name)（\(project.id)）" : name
-                            projectRow(.project(project.id), title: title, records: matches.count == 1 ? history : [])
-                        }
-                        // Saved meetings only identify a project by name.
-                        if matches.count != 1 && !history.isEmpty {
-                            projectRow(.history(name), title: matches.isEmpty ? name : "\(name)（同名の履歴）", records: history)
+                    ForEach(order, id: \.self) { id in
+                        if let row = byID[id] {
+                            projectRow(id, title: row.title, records: row.records, order: order)
                         }
                     }
-                    if names.isEmpty && !meeting.loadingProjects {
+                    if rows.isEmpty && !meeting.loadingProjects {
                         Text("プロジェクトを指定した会議がここに表示されます。")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
                     }
-                    if let loose = groups[nil] {
+                    let loose = sessions.filter { $0.projectName == nil }
+                    if !loose.isEmpty {
                         Text("未所属の会議").font(.caption.bold()).foregroundStyle(.secondary).padding(8)
                         ForEach(loose) { record in link(.record(record.id), name(record), "bubble.left") }
                     }
@@ -264,6 +310,7 @@ struct MeetingView: View {
             link(.settings, "設定", "gearshape")
         }.padding(12).background(.bar)
             .motion(destination, Motion.layout)
+            .motion(order, Motion.layout)
             .motion(meeting.preferences.collapsed, Motion.layout)
             .motion(sessions.map(\.id), Motion.layout)
     }
