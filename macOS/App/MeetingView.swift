@@ -11,6 +11,39 @@ private struct ProjectDrag: Codable, Transferable {
     }
 }
 
+private struct ProjectFolderIcon: View {
+    let expanded: Bool
+
+    private struct Front: Shape {
+        var opening: CGFloat
+
+        var animatableData: CGFloat {
+            get { opening }
+            set { opening = newValue }
+        }
+
+        func path(in rect: CGRect) -> Path {
+            let face = rect.insetBy(dx: 0, dy: opening).offsetBy(dx: 0, dy: opening)
+            let tilt = 3 * opening / face.height
+            return Path(roundedRect: face, cornerRadius: 1.5)
+                .applying(CGAffineTransform(a: 1, b: 0, c: -tilt, d: 1, tx: face.maxY * tilt, ty: 0))
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Image(systemName: "folder.fill")
+                .resizable().scaledToFit()
+                .frame(width: 16, height: 14)
+                .opacity(expanded ? 0.5 : 1)
+            Front(opening: expanded ? 1 : 0)
+                .frame(width: 16, height: 11)
+        }
+        .frame(width: 19, height: 16, alignment: .leading)
+        .motion(expanded, Motion.layout)
+    }
+}
+
 private struct SidebarProject: Identifiable {
     let id: MeetingPreferences.ProjectRowID
     let title: String
@@ -206,8 +239,8 @@ struct MeetingView: View {
         } label: {
             HStack(spacing: 4) {
                 Button { expanded.wrappedValue.toggle() } label: {
-                    Label(title, systemImage: expanded.wrappedValue ? "folder.fill" : "folder")
-                        .contentTransition(.symbolEffect(.replace)).fontWeight(.medium).lineLimit(1)
+                    Label { Text(title) } icon: { ProjectFolderIcon(expanded: expanded.wrappedValue) }
+                        .fontWeight(.medium).lineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                         .contentShape(Rectangle())
                 }
