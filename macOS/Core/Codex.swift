@@ -71,7 +71,7 @@ public struct Codex: Sendable {
         }
     }
 
-    private func flags(web: Bool, disabledServers: [String] = []) -> [String] {
+    private func flags(web: Bool) -> [String] {
         var options = [
             #"approval_policy="never""#, #"sandbox_mode="read-only""#, #"model_provider="openai""#,
             #"history.persistence="none""#, "agents.enabled=false", "project_doc_max_bytes=0",
@@ -81,7 +81,6 @@ public struct Codex: Sendable {
             "openai_base_url=\"\(Self.backend)/codex\"",
         ]
         options += Self.disabled.map { "features.\($0)=false" }
-        options += disabledServers.map { "mcp_servers.\($0).enabled=false" }
         if web {
             options += [#"model="gpt-6.2-sol""#, #"model_reasoning_effort="low""#]
         }
@@ -117,21 +116,36 @@ public struct Codex: Sendable {
         return .unavailable
     }
 
+    static func disableMCPArguments(from data: Data) throws -> [String] {
+        struct Server: Decodable {
+            struct Transport: Decodable { let type: String }
+            let name: String
+            let transport: Transport
+        }
+        return try JSONDecoder().decode([Server].self, from: data).flatMap { server -> [String] in
+            guard matches(server.name, #"\A[A-Za-z0-9_-]+\z"#) else { throw SearchFailure.invalid }
+            // A server listed by mcp list may be absent from app-server's config.
+            // Even disabled entries need a matching transport. Never copy credentials into argv.
+            let transport: String
+            switch server.transport.type {
+            case "stdio": transport = #"command="/usr/bin/false""#
+            case "streamable_http": transport = #"url="https://disabled.invalid/""#
+            default: throw SearchFailure.invalid
+            }
+            return ["-c", "mcp_servers.\(server.name)={enabled=false,\(transport)}"]
+        }
+    }
+
     public func projects() async throws -> [CodexProject] {
         try await checkLogin()
         return try await withDeadline(.seconds(8)) {
             try await inTemporaryDirectory { directory in
-                // With plug-ins and apps disabled this enumerates only user-configured servers.
                 let config = try await runCommand(binary, ["mcp", "list", "--json"] + flags(web: false),
                                                   environment: environment, directory: directory)
-                struct Server: Decodable { let name: String }
                 guard config.status == 0 else { throw SearchFailure.unavailable }
-                let servers = try JSONDecoder().decode([Server].self, from: config.output)
-                guard servers.allSatisfy({ matches($0.name, #"\A[A-Za-z0-9_-]+\z"#) }) else {
-                    throw SearchFailure.invalid
-                }
+                let disabledServers = try Self.disableMCPArguments(from: config.output)
                 let process = try ChildProcess(binary, ["--no-daemon", "app-server", "--strict-config", "--stdio"]
-                                               + flags(web: false, disabledServers: servers.map(\.name)),
+                                               + flags(web: false) + disabledServers,
                                                environment: environment, directory: directory)
                 let output = process.readOutput()
                 return try await withTaskCancellationHandler {
