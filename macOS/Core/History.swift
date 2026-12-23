@@ -177,6 +177,25 @@ public struct HistoryStore: Sendable {
         }
     }
 
+    public func updateAssignment(_ original: FollowUp, owner: String, deadline: String, for id: UUID) throws -> FollowUp {
+        var edited = original
+        edited.owner = owner
+        edited.deadline = deadline
+        guard edited.valid, !original.withdrawn else { throw SQLite.Failure.invalidRecord }
+        let db = try database()
+        try db.transaction {
+            try db.execute("""
+                UPDATE follow_ups SET owner = ?, deadline = ?
+                WHERE meeting_id = ? AND id = ? AND turn = ? AND owner = ? AND deadline = ? AND progress = ?
+                """, [.text(owner), .text(deadline), .text(id.uuidString), .text(original.id.uuidString),
+                      .integer(original.turn), .text(original.owner), .text(original.deadline), .text(original.progress)])
+            try db.query("SELECT changes()") { row in
+                guard SQLite.integer(row, 0) == 1 else { throw SQLite.Failure.invalidRecord }
+            }
+        }
+        return edited
+    }
+
     public func followUps(for id: UUID) throws -> [FollowUp] {
         var items = [FollowUp]()
         try database().query("""

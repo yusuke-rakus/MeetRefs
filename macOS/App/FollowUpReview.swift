@@ -131,6 +131,7 @@ struct MeetingItem: View {
     let item: FollowUp
     let pending: Bool
     var meeting: Meeting?
+    @ViewState private var editing = false
 
     var body: some View {
         let review = meeting?.phase == .stopped
@@ -151,18 +152,62 @@ struct MeetingItem: View {
             if !item.owner.isEmpty || !item.deadline.isEmpty || item.kind == .task {
                 Text("担当  \(item.owner.isEmpty ? "未指定" : item.owner)    期限  \(item.deadline.isEmpty ? "未指定" : item.deadline)")
             }
-            if meeting != nil {
+            if let meeting {
                 HStack {
                     Spacer()
                     Button("コピー", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(item.summary, forType: .string)
                     }.labelStyle(.iconOnly).help("コピー")
+                    if review && !item.withdrawn {
+                        Button("編集", systemImage: "pencil") { editing = true }
+                            .sheet(isPresented: $editing) {
+                                AssignmentEditor(meeting: meeting, item: item)
+                            }
+                    }
                 }.buttonStyle(.borderless)
             }
         }
         .padding(review ? 20 : 0)
         .background(review ? MeetingStyle.wash : Color.clear, in: .rect(cornerRadius: 14))
         .overlay { if review { RoundedRectangle(cornerRadius: 14).stroke(.quaternary) } }
+    }
+}
+
+private struct AssignmentEditor: View {
+    let meeting: Meeting
+    let item: FollowUp
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var owner: String
+    @ViewState private var deadline: String
+    @ViewState private var failed = false
+
+    init(meeting: Meeting, item: FollowUp) {
+        self.meeting = meeting
+        self.item = item
+        _owner = ViewState(initialValue: item.owner)
+        _deadline = ViewState(initialValue: item.deadline)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(item.content).font(.headline)
+            Text("「\(item.quote)」").foregroundStyle(.secondary)
+            TextField("担当", text: $owner)
+            TextField("期限", text: $deadline)
+            if failed { Text("保存できませんでした。").foregroundStyle(.red) }
+            let invalid = owner.count > 50 || deadline.count > 50
+            if invalid { Text("担当と期限は各50文字以内です。") }
+            HStack {
+                Spacer()
+                Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    do {
+                        try meeting.updateAssignment(item, owner: owner, deadline: deadline)
+                        dismiss()
+                    } catch { failed = true }
+                }.disabled(invalid).keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 400)
     }
 }

@@ -68,6 +68,18 @@ final class Meeting {
         }
     }
 
+    func updateAssignment(_ item: FollowUp, owner: String, deadline: String) throws {
+        guard phase == .stopped else { throw CocoaError(.fileWriteUnknown) }
+        if let index = priorItems.firstIndex(of: item) {
+            priorItems[index] = try history.updateAssignment(item, owner: owner, deadline: deadline, for: current.id)
+        } else if let followUps {
+            try followUps.updateAssignment(item, owner: owner, deadline: deadline, meeting: current, history: history)
+        } else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        historyRevision += 1
+    }
+
     func deleteHistory(_ id: UUID) throws {
         guard id != current.id || (!busy && !hasPending) else { return }
         try history.remove(id)
