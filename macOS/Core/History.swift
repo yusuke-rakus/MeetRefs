@@ -14,6 +14,8 @@ public struct QuestionRow: Identifiable, Sendable {
 
     public let id: UUID
     public let text: String
+    // Wall time is only available for questions detected in this session.
+    public let detectedTime: Date?
     public let transcriptionMS: Int?
     public let judgementMS: Int
     public private(set) var timings: [Timing] = []
@@ -26,6 +28,7 @@ public struct QuestionRow: Identifiable, Sendable {
     public init(text: String, detectedAt: ContinuousClock.Instant, transcriptionMS: Int?, judgementMS: Int) {
         id = UUID()
         self.text = text
+        detectedTime = Date()
         self.detectedAt = detectedAt
         self.transcriptionMS = transcriptionMS
         self.judgementMS = judgementMS
@@ -53,6 +56,7 @@ public struct QuestionRow: Identifiable, Sendable {
               let text = SQLite.text(row, 1), let judgement = SQLite.integer(row, 3)
         else { throw SQLite.Failure.invalidRecord }
         self.id = id
+        detectedTime = nil
         self.text = text
         transcriptionMS = SQLite.integer(row, 2)
         judgementMS = judgement
@@ -91,6 +95,8 @@ public struct MeetingRecord: Identifiable, Sendable {
     public let started: Date
     public let projectName: String?
     public var questions: [QuestionRow] = []
+    public fileprivate(set) var savedQuestionCount = 0
+    public fileprivate(set) var savedFollowUpCount = 0
 
     public init(id: UUID = UUID(), started: Date = Date(), projectName: String? = nil) {
         self.id = id
@@ -248,12 +254,20 @@ public struct HistoryStore: Sendable {
 
     public func meetings() throws -> [MeetingRecord] {
         var records: [MeetingRecord] = []
-        try database().query("SELECT id, started, project_name FROM meetings ORDER BY started DESC, rowid DESC") { row in
+        try database().query("""
+            SELECT id, started, project_name,
+                (SELECT count(*) FROM questions WHERE meeting_id = meetings.id),
+                (SELECT count(*) FROM follow_ups WHERE meeting_id = meetings.id)
+            FROM meetings ORDER BY started DESC, rowid DESC
+            """) { row in
             guard let id = SQLite.text(row, 0).flatMap(UUID.init(uuidString:)) else {
                 throw SQLite.Failure.invalidRecord
             }
             let started = Date(timeIntervalSince1970: sqlite3_column_double(row, 1))
-            records.append(MeetingRecord(id: id, started: started, projectName: SQLite.text(row, 2)))
+            var record = MeetingRecord(id: id, started: started, projectName: SQLite.text(row, 2))
+            record.savedQuestionCount = Int(sqlite3_column_int64(row, 3))
+            record.savedFollowUpCount = Int(sqlite3_column_int64(row, 4))
+            records.append(record)
         }
         return records
     }

@@ -126,3 +126,43 @@ private struct FollowUpEditor: View {
         .padding(14).background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
     }
 }
+
+struct MeetingItem: View {
+    let item: FollowUp
+    let pending: Bool
+    var meeting: Meeting?
+
+    var body: some View {
+        let review = meeting?.phase == .stopped
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(item.kind.rawValue, systemImage: item.kind == .decision ? "checkmark.circle" : "checklist")
+                    .font(.headline).foregroundStyle(item.kind == .decision ? Color.green : MeetingStyle.blue)
+                Spacer()
+                Text(pending ? (item.withdrawn ? "撤回案" : "未確認") : (item.withdrawn ? "撤回" : "採用済み"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(item.content).font(review ? .title3.bold() : .body)
+                .strikethrough(item.withdrawn && !pending).textSelection(.enabled)
+            if review || item.quote != item.content {
+                Text("発言 #\(item.turn)  「\(item.quote)」").foregroundStyle(.secondary)
+                    .lineLimit(review ? nil : 2).textSelection(.enabled)
+            }
+            if !item.owner.isEmpty || !item.deadline.isEmpty || item.kind == .task {
+                Text("担当  \(item.owner.isEmpty ? "未指定" : item.owner)    期限  \(item.deadline.isEmpty ? "未指定" : item.deadline)")
+            }
+            if meeting != nil {
+                HStack {
+                    Spacer()
+                    Button("コピー", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(item.summary, forType: .string)
+                    }.labelStyle(.iconOnly).help("コピー")
+                }.buttonStyle(.borderless)
+            }
+        }
+        .padding(review ? 20 : 0)
+        .background(review ? MeetingStyle.wash : Color.clear, in: .rect(cornerRadius: 14))
+        .overlay { if review { RoundedRectangle(cornerRadius: 14).stroke(.quaternary) } }
+    }
+}

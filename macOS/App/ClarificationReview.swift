@@ -24,7 +24,7 @@ struct ClarificationStrip: View {
                         Spacer()
                         if list.missing || list.problem != nil { Image(systemName: "exclamationmark.triangle") }
                         if !important.isEmpty { Text("重要 \(important.count)件").foregroundStyle(.red) }
-                        Text("未解決 \(open.count)件")
+                        Text("未解決 \(open.count)件").foregroundStyle(MeetingStyle.amber)
                         Image(systemName: "chevron.right")
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -62,35 +62,36 @@ struct PointActions: View {
 struct ClarificationCard: View {
     let list: Clarifications
     let point: ClarificationPoint
+    @ViewState private var details = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("確認ポイント · AI の提案", systemImage: "questionmark.bubble.fill")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                    .font(.caption.weight(.semibold)).foregroundStyle(MeetingStyle.amber)
                 Spacer()
+                Text(point.evidence.time, style: .time).font(.caption).foregroundStyle(.secondary)
                 Text(point.state == .open ? point.kind.rawValue : point.state.rawValue)
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text(point.question).font(.headline).textSelection(.enabled)
-            Text(point.reason).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(point.question).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
+            if details { Text(point.reason).foregroundStyle(.secondary).textSelection(.enabled) }
             Text("発言  「\(point.evidence.quote)」")
                 .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             HStack {
-                Button("質問をコピー") {
+                Button(details ? "詳細を閉じる" : "詳細を見る") { details.toggle() }.buttonStyle(.link)
+                Button("質問をコピー", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(point.question, forType: .string)
-                }
+                }.labelStyle(.iconOnly).help("質問をコピー")
                 Spacer()
                 PointActions(list: list, point: point)
             }.controlSize(.small)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: .rect(cornerRadius: 14))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 2).fill(.tint).frame(width: 3).padding(.vertical, 16)
-        }
+        .background(.orange.opacity(0.07), in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(.orange.opacity(0.32)) }
     }
 }
 

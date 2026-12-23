@@ -38,6 +38,7 @@ final class AnswerPins {
 
 struct AnswerContent: View {
     let row: QuestionRow
+    var highlighted = false
     @Environment(AnswerPins.self) private var pins
     @ViewState private var editing = false
     @ViewState private var copied = false
@@ -56,7 +57,19 @@ struct AnswerContent: View {
         switch row.result {
         case let .success(answer):
             VStack(alignment: .leading, spacing: 8) {
-                Text(answer.summary).textSelection(.enabled)
+                if highlighted {
+                    let parts = answer.summary.split(separator: "。", maxSplits: 1, omittingEmptySubsequences: false)
+                    let lead = String(parts[0]) + (parts.count > 1 ? "。" : "")
+                    let rest = String(parts.dropFirst().first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let headline = Text(lead).font(.system(size: 16, weight: .semibold))
+                    let detail = Text(rest.isEmpty ? "" : "\n" + rest).font(.system(size: 14))
+                    Text("\(headline)\(detail)")
+                        .lineSpacing(5).textSelection(.enabled)
+                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(MeetingStyle.soft, in: .rect(cornerRadius: 12))
+                } else {
+                    Text(answer.summary).textSelection(.enabled)
+                }
                 HStack(spacing: 8) {
                     if let source = answer.source {
                         Link(destination: source.url) {
