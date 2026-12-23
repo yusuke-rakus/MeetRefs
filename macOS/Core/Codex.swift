@@ -71,7 +71,7 @@ public struct Codex: Sendable {
         }
     }
 
-    static func flags(web: Bool, disabledMCPArguments: [String] = []) -> [String] {
+    static func flags(web: Bool, serverOverrides: [String] = []) -> [String] {
         var options = [
             #"approval_policy="never""#, #"sandbox_mode="read-only""#, #"model_provider="openai""#,
             #"history.persistence="none""#, "agents.enabled=false", "project_doc_max_bytes=0",
@@ -81,10 +81,11 @@ public struct Codex: Sendable {
             "openai_base_url=\"\(Self.backend)/codex\"",
         ]
         options += Self.disabled.map { "features.\($0)=false" }
+        options += serverOverrides
         if web {
             options += [#"model="gpt-6.2-sol""#, #"model_reasoning_effort="low""#]
         }
-        return options.flatMap { ["-c", $0] } + disabledMCPArguments
+        return options.flatMap { ["-c", $0] }
     }
 
     public func search(_ topic: String, progress: @escaping @Sendable (SearchStage) async -> Void) async throws -> Answer {
@@ -116,23 +117,28 @@ public struct Codex: Sendable {
         return .unavailable
     }
 
-    static func disableMCPArguments(from data: Data) throws -> [String] {
+    static func disabledServerOverrides(from data: Data) throws -> [String] {
         struct Server: Decodable {
-            struct Transport: Decodable { let type: String }
+            struct Transport: Decodable {
+                enum Kind: String, Decodable { case stdio, streamableHTTP = "streamable_http" }
+                let type: Kind
+            }
             let name: String
             let transport: Transport
         }
-        return try JSONDecoder().decode([Server].self, from: data).flatMap { server -> [String] in
+        guard let servers = try? JSONDecoder().decode([Server].self, from: data) else {
+            throw SearchFailure.invalid
+        }
+        return try servers.flatMap { server -> [String] in
             guard matches(server.name, #"\A[A-Za-z0-9_-]+\z"#) else { throw SearchFailure.invalid }
             // A server listed by mcp list may be absent from app-server's config.
             // Even disabled entries need a matching transport. Never copy credentials into argv.
-            let transport: String
-            switch server.transport.type {
-            case "stdio": transport = #"command="/usr/bin/false""#
-            case "streamable_http": transport = #"url="https://disabled.invalid/""#
-            default: throw SearchFailure.invalid
+            let key = "mcp_servers.\(server.name)"
+            let transport = switch server.transport.type {
+            case .stdio: #"command="/usr/bin/false""#
+            case .streamableHTTP: #"url="http://127.0.0.1:1""#
             }
-            return ["-c", "mcp_servers.\(server.name)={enabled=false,\(transport)}"]
+            return ["\(key).enabled=false", "\(key).\(transport)"]
         }
     }
 
@@ -143,9 +149,9 @@ public struct Codex: Sendable {
                 let config = try await runCommand(binary, ["--no-daemon", "mcp", "list", "--json"] + Self.flags(web: false),
                                                   environment: environment, directory: directory)
                 guard config.status == 0 else { throw SearchFailure.unavailable }
-                let disabledServers = try Self.disableMCPArguments(from: config.output)
+                let overrides = try Self.disabledServerOverrides(from: config.output)
                 let process = try ChildProcess(binary, ["--no-daemon", "app-server", "--strict-config", "--stdio"]
-                                               + Self.flags(web: false, disabledMCPArguments: disabledServers),
+                                               + Self.flags(web: false, serverOverrides: overrides),
                                                environment: environment, directory: directory)
                 let output = process.readOutput()
                 return try await withTaskCancellationHandler {

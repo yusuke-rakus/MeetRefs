@@ -127,9 +127,9 @@ private struct Fixture {
 }
 
 @Test func emptyMCPListLeavesProjectFlagsUnchanged() throws {
-    let overrides = try Codex.disableMCPArguments(from: Data("[]".utf8))
+    let overrides = try Codex.disabledServerOverrides(from: Data("[]".utf8))
     #expect(overrides.isEmpty)
-    #expect(Codex.flags(web: false, disabledMCPArguments: overrides) == Codex.flags(web: false))
+    #expect(Codex.flags(web: false, serverOverrides: overrides) == Codex.flags(web: false))
 }
 
 @Test func projectFlagsDisableBothTransportsWithoutPrivateValues() throws {
@@ -139,11 +139,13 @@ private struct Fixture {
       {"name":"server_2","transport":{"type":"streamable_http","url":"https://private.example/token"}}
     ]
     """.utf8)
-    let overrides = try Codex.disableMCPArguments(from: servers)
-    let arguments = Codex.flags(web: false, disabledMCPArguments: overrides)
-    #expect(arguments.suffix(4) == [
-        "-c", #"mcp_servers.codex-security={enabled=false,command="/usr/bin/false"}"#,
-        "-c", #"mcp_servers.server_2={enabled=false,url="https://disabled.invalid/"}"#,
+    let overrides = try Codex.disabledServerOverrides(from: servers)
+    let arguments = Codex.flags(web: false, serverOverrides: overrides)
+    #expect(arguments.suffix(8) == [
+        "-c", "mcp_servers.codex-security.enabled=false",
+        "-c", #"mcp_servers.codex-security.command="/usr/bin/false""#,
+        "-c", "mcp_servers.server_2.enabled=false",
+        "-c", #"mcp_servers.server_2.url="http://127.0.0.1:1""#,
     ])
     #expect(!arguments.contains { $0.contains("private") })
 }
@@ -154,5 +156,5 @@ func invalidMCPEntryRejectsEntireProjectConfiguration(name: String, type: String
         ["name": "valid", "transport": ["type": "stdio"]],
         ["name": name, "transport": ["type": type]],
     ])
-    #expect(throws: SearchFailure.self) { try Codex.disableMCPArguments(from: data) }
+    #expect(throws: SearchFailure.self) { try Codex.disabledServerOverrides(from: data) }
 }
