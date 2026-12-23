@@ -227,6 +227,7 @@ struct MeetingView: View {
         let names = Set(projects.keys).union(groups.keys.compactMap { $0 }).sorted()
         return VStack(alignment: .leading, spacing: 3) {
             link(.home, "ホーム", "house")
+                .focusEffectDisabled()
             link(.search, "会議履歴を検索", "magnifyingglass")
             link(.pins, "ピン留め", "pin")
             Divider().padding(.vertical, 8)
