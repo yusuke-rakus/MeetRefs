@@ -125,3 +125,34 @@ private struct Fixture {
     #expect(k.hits.isEmpty)
     #expect(KnowledgeDocument(inside, project: project) == nil)
 }
+
+@Test func emptyMCPListLeavesProjectFlagsUnchanged() throws {
+    let overrides = try Codex.disableMCPArguments(from: Data("[]".utf8))
+    #expect(overrides.isEmpty)
+    #expect(Codex.flags(web: false, disabledMCPArguments: overrides) == Codex.flags(web: false))
+}
+
+@Test func projectFlagsDisableBothTransportsWithoutPrivateValues() throws {
+    let servers = Data("""
+    [
+      {"name":"codex-security","transport":{"type":"stdio","command":"private-binary"}},
+      {"name":"server_2","transport":{"type":"streamable_http","url":"https://private.example/token"}}
+    ]
+    """.utf8)
+    let overrides = try Codex.disableMCPArguments(from: servers)
+    let arguments = Codex.flags(web: false, disabledMCPArguments: overrides)
+    #expect(arguments.suffix(4) == [
+        "-c", #"mcp_servers.codex-security={enabled=false,command="/usr/bin/false"}"#,
+        "-c", #"mcp_servers.server_2={enabled=false,url="https://disabled.invalid/"}"#,
+    ])
+    #expect(!arguments.contains { $0.contains("private") })
+}
+
+@Test(arguments: [("", "stdio"), ("bad\n", "stdio"), ("a=b", "stdio"), ("remote", "sse")])
+func invalidMCPEntryRejectsEntireProjectConfiguration(name: String, type: String) throws {
+    let data = try JSONSerialization.data(withJSONObject: [
+        ["name": "valid", "transport": ["type": "stdio"]],
+        ["name": name, "transport": ["type": type]],
+    ])
+    #expect(throws: SearchFailure.self) { try Codex.disableMCPArguments(from: data) }
+}

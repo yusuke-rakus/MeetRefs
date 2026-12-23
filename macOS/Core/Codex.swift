@@ -71,7 +71,7 @@ public struct Codex: Sendable {
         }
     }
 
-    private func flags(web: Bool) -> [String] {
+    static func flags(web: Bool, disabledMCPArguments: [String] = []) -> [String] {
         var options = [
             #"approval_policy="never""#, #"sandbox_mode="read-only""#, #"model_provider="openai""#,
             #"history.persistence="none""#, "agents.enabled=false", "project_doc_max_bytes=0",
@@ -84,7 +84,7 @@ public struct Codex: Sendable {
         if web {
             options += [#"model="gpt-6.2-sol""#, #"model_reasoning_effort="low""#]
         }
-        return options.flatMap { ["-c", $0] }
+        return options.flatMap { ["-c", $0] } + disabledMCPArguments
     }
 
     public func search(_ topic: String, progress: @escaping @Sendable (SearchStage) async -> Void) async throws -> Answer {
@@ -98,7 +98,7 @@ public struct Codex: Sendable {
                 "--no-daemon", "exec", "--strict-config", "--ignore-user-config", "--ignore-rules",
                 "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json",
                 "--output-schema", schema.path,
-            ] + flags(web: true) + ["-"], environment: environment, directory: directory, input: input)
+            ] + Self.flags(web: true) + ["-"], environment: environment, directory: directory, input: input)
         }
         guard result.status == 0 else { throw Self.failure(in: result.output) }
         await progress(.verify)
@@ -140,12 +140,12 @@ public struct Codex: Sendable {
         try await checkLogin()
         return try await withDeadline(.seconds(8)) {
             try await inTemporaryDirectory { directory in
-                let config = try await runCommand(binary, ["mcp", "list", "--json"] + flags(web: false),
+                let config = try await runCommand(binary, ["--no-daemon", "mcp", "list", "--json"] + Self.flags(web: false),
                                                   environment: environment, directory: directory)
                 guard config.status == 0 else { throw SearchFailure.unavailable }
                 let disabledServers = try Self.disableMCPArguments(from: config.output)
                 let process = try ChildProcess(binary, ["--no-daemon", "app-server", "--strict-config", "--stdio"]
-                                               + flags(web: false) + disabledServers,
+                                               + Self.flags(web: false, disabledMCPArguments: disabledServers),
                                                environment: environment, directory: directory)
                 let output = process.readOutput()
                 return try await withTaskCancellationHandler {
