@@ -53,7 +53,7 @@ struct MeetDocsApp: App {
                 }
                 .onDisappear { meeting.stop() }
         }
-        .defaultSize(width: 1160, height: 760)
+        .defaultSize(width: 1280, height: 820)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("設定…") {
@@ -68,25 +68,21 @@ struct MeetDocsApp: App {
 
 struct QuestionCard: View {
     let row: QuestionRow
+    var showHeading = true
     @ViewState private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("質問").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                Text(row.text)
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .background(Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 14))
+            if showHeading, let time = row.detectedTime {
+                Text(time, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            .padding(.leading, 32)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-
+            if showHeading {
+                Text(row.text).font(.system(size: 18, weight: .bold))
+                    .textSelection(.enabled).accessibilityLabel("質問、\(row.text)")
+            }
             VStack(alignment: .leading, spacing: 6) {
-                Text("回答").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                AnswerContent(row: row)
-                    .padding(12)
-                    .background(.background, in: .rect(cornerRadius: 14))
+                AnswerContent(row: row, highlighted: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button { expanded.toggle() } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.right")
@@ -101,7 +97,7 @@ struct QuestionCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
-            .padding(.trailing, 32)
+
 
             if expanded {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {

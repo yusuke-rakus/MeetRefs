@@ -95,14 +95,14 @@ struct MeetingView: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 740
-            let narrow = geometry.size.width - (!compact && sidebar ? 234 : 0) < 720
+            let narrow = geometry.size.width - (!compact && sidebar ? 241 : 0) < 720
             HStack(spacing: 0) {
                 if !compact && sidebar {
-                    navigation.frame(width: 233).transition(.move(edge: .leading).combined(with: .opacity))
+                    navigation.frame(width: 240).transition(.move(edge: .leading).combined(with: .opacity))
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if meeting.busy { liveBar }
+                    if meeting.busy { liveBar(narrow: narrow) }
                     if !meeting.busy && resumeTarget == nil { problems }
                     if compact && compactMenu {
                         navigation.transition(.move(edge: .leading).combined(with: .opacity))
@@ -136,6 +136,8 @@ struct MeetingView: View {
                 }
             }
         }
+        .background(MeetingStyle.paper)
+        .tint(MeetingStyle.blue)
         .onChange(of: settingsRequested, initial: true) { _, requested in
             guard requested else { return }
             go(.settings)
@@ -206,15 +208,15 @@ struct MeetingView: View {
                     .symbolEffect(.pulse, options: .speed(0.45), isActive: live && !reduced)
                     .symbolEffect(.bounce, value: (target == .home || target == .search) && selected)
                     .rotationEffect(.degrees(target == .settings && selected ? 60 : 0))
-                    .foregroundStyle(live ? Color.green : .secondary).frame(width: 18)
-                Text(title).lineLimit(1)
+                    .foregroundStyle(live ? Color.green : destination == target ? MeetingStyle.blue : .secondary).frame(width: 18)
+                Text(title).lineLimit(1).foregroundStyle(destination == target ? MeetingStyle.blue : Color.primary)
                 Spacer(minLength: 0)
                 if live { Text("会議中").font(.caption).foregroundStyle(.green) }
             }
-            .padding(8).contentShape(Rectangle())
+            .padding(.horizontal, 12).frame(minHeight: 38).contentShape(Rectangle())
             .background {
                 if sidebarRow && destination == target {
-                    RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 8).fill(MeetingStyle.blue.opacity(0.11))
                         .matchedGeometryEffect(id: "selection", in: selection)
                 }
             }
@@ -311,6 +313,12 @@ struct MeetingView: View {
         let order = meeting.preferences.orderedProjects(rows.map(\.id))
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         return VStack(alignment: .leading, spacing: 3) {
+            Label {
+                Text("Meet Docs").font(.system(size: 18, weight: .bold))
+            } icon: {
+                Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(.white)
+                    .frame(width: 32, height: 32).background(MeetingStyle.blue, in: .rect(cornerRadius: 10))
+            }.padding(.horizontal, 8).padding(.vertical, 18)
             link(.home, "ホーム", "house")
                 .focusEffectDisabled()
             link(.search, "会議履歴を検索", "magnifyingglass")
@@ -341,7 +349,7 @@ struct MeetingView: View {
                     .contentTransition(.symbolEffect(.replace)).padding(8)
             }.buttonStyle(NavigationButtonStyle()).motion(showingTerms)
             link(.settings, "設定", "gearshape")
-        }.padding(12).background(.bar)
+        }.padding(12).font(.system(size: 14)).background(MeetingStyle.rail)
             .motion(destination, Motion.layout)
             .motion(order, Motion.layout)
             .motion(meeting.preferences.collapsed, Motion.layout)
@@ -357,40 +365,54 @@ struct MeetingView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .home:
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("ホーム").font(.largeTitle.bold())
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("ホーム").font(.system(size: 28, weight: .bold))
                     VStack(alignment: .leading, spacing: 16) {
                         if meeting.busy {
                             link(active, name(meeting.current), "waveform", sidebarRow: false)
-                            Button("会議を開始") {}.disabled(true)
                         } else {
-                            Label("新しい会議", systemImage: "waveform").font(.title2.bold())
+                            HStack {
+                                Text("新しい会議").font(MeetingStyle.title).fixedSize()
+                                Spacer()
+                                if !narrow { MeetingWave() }
+                            }
                             setup
                         }
-                    }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.background, in: .rect(cornerRadius: 18))
+                    }.padding(narrow ? 18 : 32).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(MeetingStyle.soft, in: .rect(cornerRadius: 20))
                     HStack {
-                        Text("最近の会議").font(.headline)
+                        Text("最近の会議").font(MeetingStyle.title)
                         Spacer()
-                        Button("すべて見る") { go(.search) }.buttonStyle(.link)
-                    }
+                        Button { go(.search) } label: {
+                            HStack { Text("すべて見る"); Image(systemName: "chevron.right") }
+                        }.buttonStyle(.link)
+                    }.padding(.top, 16)
                     if sessions.isEmpty {
                         Text("まだ会議はありません").foregroundStyle(.secondary)
                     }
-                    ForEach(sessions.prefix(5)) { record in
-                        link(.record(record.id), name(record), "clock", sidebarRow: false)
+                    VStack(spacing: 0) {
+                        ForEach(sessions.prefix(5)) { record in
+                            Divider()
+                            let current = record.id == meeting.current.id
+                            Button { go(.record(record.id)) } label: {
+                                RecentMeeting(record: record,
+                                              questions: current ? record.questions.count : record.savedQuestionCount,
+                                              items: current ? meeting.items.count : record.savedFollowUpCount,
+                                              live: current && meeting.busy)
+                            }.buttonStyle(NavigationButtonStyle())
+                        }
                     }
-                }.frame(maxWidth: 640).padding(24).frame(maxWidth: .infinity)
-            }.background(.quaternary.opacity(0.25))
+                }.frame(maxWidth: 870).padding(24).frame(maxWidth: .infinity)
+            }
         case .record(let id) where id == meeting.current.id && meeting.phase != .idle:
             if meeting.busy {
                 HStack(spacing: 0) {
                     if !narrow || !compactInfo {
-                        Transcript(meeting: meeting, seen: $seen, entries: $transcriptEntries)
+                        Transcript(meeting: meeting, showPoints: narrow || !inspector || tab != 0, seen: $seen, entries: $transcriptEntries)
                     }
                     if narrow ? compactInfo : inspector {
                         Divider()
-                        information.frame(width: narrow ? nil : 320)
+                        information.frame(width: narrow ? nil : 337)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -419,64 +441,95 @@ struct MeetingView: View {
 
     private var setup: some View {
         let projects = meeting.projects.filter { resumeTarget == nil || $0.name == resumeTarget?.projectName }
-        return setupFields(projects: projects)
-    }
-
-    private func setupFields(projects: [CodexProject]) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            LabeledContent("ブラウザ") {
-                Picker("ブラウザ", selection: Binding(get: { meeting.browserID }, set: { meeting.selectBrowser($0) })) {
-                    if meeting.browsers.isEmpty { Text("ブラウザを開いてください").tag(nil as pid_t?) }
-                    ForEach(meeting.browsers) { browser in
-                        Text(browser.name).tag(browser.id as pid_t?)
-                    }
+        return VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .bottom, spacing: 18) {
+                    browserField.frame(minWidth: 220)
+                    projectField(projects).frame(minWidth: 220)
+                    startButton.frame(width: 200)
                 }
-                .labelsHidden()
-                .disabled(meeting.busy || meeting.browsers.isEmpty)
-            }
-
-            if resumeTarget == nil || !projects.isEmpty {
-                LabeledContent(resumeTarget == nil ? "プロジェクト（任意）" : "資料の参照先（任意）") {
-                    HStack(spacing: 8) {
-                        Picker("プロジェクト", selection: Binding(get: { meeting.projectID }, set: { meeting.selectProject($0) })) {
-                            Text("指定なし").tag("")
-                            ForEach(projects) { project in
-                                let duplicate = projects.contains { $0.name == project.name && $0.id != project.id }
-                                Text(duplicate ? "\(project.name)（\(project.id)）" : project.name).tag(project.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .disabled(meeting.busy || meeting.loadingProjects || projects.isEmpty)
-                        if meeting.loadingProjects {
-                            Image(systemName: "arrow.clockwise")
-                                .symbolEffect(.rotate, isActive: !reduced)
-                                .accessibilityLabel("プロジェクトを取得中")
-                        } else {
-                            Button { meeting.loadProjects() } label: {
-                                Label("プロジェクトを再取得", systemImage: "arrow.clockwise")
-                                    .labelStyle(.iconOnly)
-                            }
-                            .disabled(meeting.busy)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 14) {
+                    browserField
+                    projectField(projects)
+                    startButton
                 }
-                KnowledgeControls(meeting: meeting)
             }
+            if resumeTarget == nil || !projects.isEmpty { KnowledgeControls(meeting: meeting) }
             if meeting.projectIssue {
                 Text("プロジェクトを取得できませんでした。指定なしで開始できます。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("選んだブラウザの再生音を取得します。別のタブの音も含まれます。Meet を退出するときは停止してください。")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button(resumeTarget == nil ? "会議を開始" : "会議を再開", systemImage: "waveform") {
-                meeting.start(resuming: resumeTarget?.id)
-                if meeting.busy { resumeTarget = nil }
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity, alignment: .trailing)
-            .disabled(meeting.busy || meeting.browserID == nil || (meeting.loadingProjects && !meeting.projectID.isEmpty))
+            Divider()
+            Label("選んだブラウザの再生音を取得します。別のタブの音も含まれます。Meet を退出するときは停止してください。",
+                  systemImage: "info.circle")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var browserField: some View {
+        setupField("ブラウザ", icon: "globe") {
+            Picker("ブラウザ", selection: Binding(get: { meeting.browserID }, set: { meeting.selectBrowser($0) })) {
+                if meeting.browsers.isEmpty { Text("ブラウザを開いてください").tag(nil as pid_t?) }
+                ForEach(meeting.browsers) { browser in
+                    Text(browser.name).tag(browser.id as pid_t?)
+                }
+            }
+            .labelsHidden()
+            .disabled(meeting.busy || meeting.browsers.isEmpty)
+        }
+    }
+
+    @ViewBuilder private func projectField(_ projects: [CodexProject]) -> some View {
+        if resumeTarget == nil || !projects.isEmpty {
+            setupField(resumeTarget == nil ? "プロジェクト（任意）" : "資料の参照先（任意）", icon: "folder") {
+                HStack(spacing: 8) {
+                    Picker("プロジェクト", selection: Binding(get: { meeting.projectID }, set: { meeting.selectProject($0) })) {
+                        Text("指定なし").tag("")
+                        ForEach(projects) { project in
+                            let duplicate = projects.contains { $0.name == project.name && $0.id != project.id }
+                            Text(duplicate ? "\(project.name)（\(project.id)）" : project.name).tag(project.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(meeting.busy || meeting.loadingProjects || projects.isEmpty)
+                    if meeting.loadingProjects {
+                        Image(systemName: "arrow.clockwise")
+                            .symbolEffect(.rotate, isActive: !reduced)
+                            .accessibilityLabel("プロジェクトを取得中")
+                    } else {
+                        Button { meeting.loadProjects() } label: {
+                            Label("プロジェクトを再取得", systemImage: "arrow.clockwise")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(meeting.busy)
+                    }
+                }
+            }
+        }
+    }
+
+    private func setupField(_ title: String, icon: String, @ViewBuilder field: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).fontWeight(.medium)
+            HStack {
+                Image(systemName: icon).foregroundStyle(.tint)
+                field().frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.borderless).padding(.horizontal, 12).frame(height: 48)
+                .background(MeetingStyle.paper, in: .rect(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).stroke(.quaternary) }
+        }
+    }
+
+    private var startButton: some View {
+        Button {
+            meeting.start(resuming: resumeTarget?.id)
+            if meeting.busy { resumeTarget = nil }
+        } label: {
+            Label(resumeTarget == nil ? "会議を開始" : "会議を再開", systemImage: "play.fill")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(MeetingActionStyle(height: 48))
+        .disabled(meeting.busy || meeting.browserID == nil || (meeting.loadingProjects && !meeting.projectID.isEmpty))
     }
 
     @ViewBuilder private var problems: some View {
@@ -494,37 +547,34 @@ struct MeetingView: View {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { openURL(url) }
     }
 
-    @ViewBuilder private var liveBar: some View {
+    @ViewBuilder private func liveBar(narrow: Bool) -> some View {
         VStack(spacing: 8) {
-            HStack {
+            HStack(spacing: 14) {
                 Button { go(active) } label: {
-                    Label(meeting.phase == .running ? "会議中" : meeting.status, systemImage: "waveform.circle.fill")
+                    Label(meeting.phase == .running ? "会議中" : meeting.status, systemImage: "circle.fill")
                         .foregroundStyle(.green).fontWeight(.semibold)
                         .contentTransition(.opacity).motion(meeting.status)
                         .symbolEffect(.pulse, options: .speed(0.45), isActive: !reduced && meeting.phase == .running)
-                }.buttonStyle(.plain).help("進行中の会議に戻る")
-                Text(name(meeting.current)).lineLimit(1)
-                Spacer()
+                }.buttonStyle(.plain).help("進行中の会議に戻る").layoutPriority(1)
+                Divider().frame(height: 24)
+                Text(meeting.current.projectName ?? "未所属の会議").font(.headline).lineLimit(1)
+                if !narrow {
+                    Text(meeting.current.started, style: .time).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
                 if unread > 0 && (destination != active || compactInfo || compactMenu) {
                     Button("新着 \(unread)") { go(active) }
                         .contentTransition(.numericText()).motion(unread)
                 }
-                Button(meeting.phase == .starting ? "キャンセル" : "停止", role: .destructive) { meeting.stop() }
-                    .disabled(meeting.phase == .stopping)
+                if !narrow && meeting.phase == .running { audioControls }
+                Button(role: .destructive) { meeting.stop() } label: {
+                    Label(meeting.phase == .starting ? "キャンセル" : "停止", systemImage: "stop.fill")
+                        .foregroundStyle(.red).padding(.horizontal, 16).frame(height: 38)
+                        .background(.red.opacity(0.09), in: .rect(cornerRadius: 9))
+                }.buttonStyle(.plain).fixedSize().disabled(meeting.phase == .stopping)
             }
             if meeting.phase == .running {
-                HStack {
-                    Text(meeting.browsers.first { $0.id == meeting.browserID }?.name ?? "ブラウザ").lineLimit(1)
-                    AudioWaveform(meter: meeting.audioMeter, height: 16, barWidth: 2, spacing: 1)
-                    Spacer()
-                    if let ask = meeting.ask { AskButton(ask: ask).labelStyle(.iconOnly) }
-                    Toggle(isOn: Binding(get: { meeting.microphone }, set: { meeting.setMicrophone($0) })) {
-                        Label("マイク", systemImage: meeting.microphone ? "mic.fill" : "mic.slash")
-                            .contentTransition(.symbolEffect(.replace)).motion(meeting.microphone)
-                    }
-                        .toggleStyle(.switch).controlSize(.small).disabled(meeting.microphoneBusy)
-                        .help("Meet のミュートとは独立")
-                }
+                if narrow { HStack { audioControls } }
                 if meeting.microphone {
                     Text("Meet のミュートとは独立してマイクを使用中").font(.caption)
                 }
@@ -540,29 +590,74 @@ struct MeetingView: View {
         Divider()
     }
 
+    @ViewBuilder private var audioControls: some View {
+        Text(meeting.browsers.first { $0.id == meeting.browserID }?.name ?? "ブラウザ").lineLimit(1)
+        AudioWaveform(meter: meeting.audioMeter, height: 26, barWidth: 2, spacing: 1)
+        Spacer().frame(maxWidth: 32)
+        if destination != active || compactMenu || compactInfo, let ask = meeting.ask {
+            AskButton(ask: ask).labelStyle(.iconOnly)
+        }
+        Toggle(isOn: Binding(get: { meeting.microphone }, set: { meeting.setMicrophone($0) })) {
+            Label("マイク", systemImage: meeting.microphone ? "mic.fill" : "mic.slash")
+                .contentTransition(.symbolEffect(.replace)).motion(meeting.microphone)
+        }.toggleStyle(.switch).controlSize(.small).disabled(meeting.microphoneBusy)
+            .help("Meet のミュートとは独立").fixedSize()
+    }
+
     private var decisions: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let list = meeting.followUps {
-                Button { meeting.reviewingFollowUps = true } label: {
-                    HStack {
-                        Label("決定・宿題", systemImage: "checklist")
-                        Spacer()
-                        Text("未確認 \(list.pending.count)件")
-                        Image(systemName: "chevron.right")
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                if list.failed || list.missing { Text("抽出できなかった区間があります。").font(.caption) }
-            }
-            ForEach(meeting.items) { FollowUpSummary(item: $0) }
-            if let list = meeting.clarifications {
-                Divider()
+        VStack(alignment: .leading, spacing: 18) {
+            if meeting.busy, let list = meeting.clarifications {
                 ClarificationStrip(list: list, compact: false)
-                if !meeting.busy { Text("確認ポイントは履歴に残りません。次の開始・再開、履歴削除、アプリ終了で消えます。").font(.caption) }
+                if let point = list.open.first {
+                    Text(point.question).lineLimit(3).foregroundStyle(.secondary)
+                }
+                Divider()
             }
-            if let context = meeting.context { ContextReviewButton(meeting: meeting, context: context) }
-            if meeting.followUps == nil && meeting.items.isEmpty && meeting.clarifications == nil {
+            HStack {
+                Text("決定・宿題").font(meeting.busy ? .title3.bold() : MeetingStyle.title)
+                if !meeting.busy { Text("\(meeting.items.count)件").foregroundStyle(.secondary) }
+                Spacer()
+                if meeting.busy, let list = meeting.followUps {
+                    Button("未確認 \(list.pending.count)件") { meeting.reviewingFollowUps = true }
+                        .buttonStyle(.link)
+                }
+                if !meeting.busy && !meeting.items.isEmpty {
+                    Button("コピー", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(meeting.items.map(\.summary).joined(separator: "\n\n"), forType: .string)
+                    }.buttonStyle(MeetingActionStyle(primary: false))
+                }
+            }
+            if let list = meeting.followUps {
+                if list.failed || list.missing { Text("抽出できなかった区間があります。").font(.caption) }
+                if meeting.busy {
+                    ForEach(list.pending) { draft in
+                        MeetingItem(item: draft.item, pending: true)
+                    }
+                }
+                if !meeting.busy && !list.pending.isEmpty {
+                    Button { meeting.reviewingFollowUps = true } label: {
+                        Text("決定・宿題を確認  (未確認 \(list.pending.count)件)").frame(maxWidth: .infinity)
+                    }.buttonStyle(MeetingActionStyle(primary: false))
+                }
+            }
+            ForEach(meeting.items) { item in
+                MeetingItem(item: item, pending: false, meeting: meeting)
+            }
+            if meeting.items.isEmpty && !meeting.hasPending {
                 Text("決定・宿題はありません").foregroundStyle(.secondary)
             }
+            if meeting.busy && meeting.followUps != nil {
+                Button { meeting.reviewingFollowUps = true } label: {
+                    Text("決定・宿題を確認").foregroundStyle(.tint).frame(maxWidth: .infinity)
+                }.buttonStyle(MeetingActionStyle(primary: false))
+            }
+            if !meeting.busy, let list = meeting.clarifications {
+                Divider()
+                ClarificationStrip(list: list, compact: false)
+                Text("確認ポイントは履歴に残りません。次の開始・再開、履歴削除、アプリ終了で消えます。").font(.caption)
+            }
+            if let context = meeting.context { ContextReviewButton(meeting: meeting, context: context) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -572,9 +667,9 @@ struct MeetingView: View {
                 Text("会議情報").tag(0)
                 Text("資料").tag(1)
                 Text("用語").tag(2)
-            }.pickerStyle(.segmented).labelsHidden().padding(12)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.large).padding(20)
             ZStack(alignment: .top) {
-                ScrollView { decisions.padding() }.opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                ScrollView { decisions.padding(20) }.opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
                 KnowledgeSearch(knowledge: meeting.knowledge).opacity(tab == 1 ? 1 : 0)
                     .allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
                 if tab == 2 {
@@ -585,27 +680,57 @@ struct MeetingView: View {
                 }
             }
             Spacer(minLength: 0)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).motion(tab)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).motion(tab).background(MeetingStyle.wash)
     }
 
     private var review: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                Text("会議の振り返り").font(.title.bold()).reviewEntrance(delay: 0)
-                Text(name(meeting.current)).foregroundStyle(.secondary)
-                Text("質問 \(meeting.current.questions.count)件　決定・宿題 \(meeting.items.count)件")
-                decisions.padding().background(.background, in: .rect(cornerRadius: 14))
-                    .reviewEntrance(delay: 0.06)
+            LazyVStack(alignment: .leading, spacing: 24) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { reviewTitle; Spacer(); reviewActions }
+                    VStack(alignment: .leading, spacing: 16) { reviewTitle; reviewActions }
+                }.reviewEntrance(delay: 0)
+                Divider()
+                decisions.reviewEntrance(delay: 0.06)
                 HStack {
-                    Button("ホームに戻る") { go(.home) }
-                    if !meeting.current.questions.isEmpty || !meeting.items.isEmpty {
-                        Button("会議を再開") { prepare(meeting.current) }.disabled(meeting.saveFailed)
+                    Text("質問と回答").font(MeetingStyle.title)
+                    Text("\(meeting.current.questions.count)件").foregroundStyle(.secondary)
+                }.padding(.top, 12)
+                ForEach(meeting.current.questions) { row in
+                    Divider()
+                    DisclosureGroup {
+                        QuestionCard(row: row, showHeading: false).padding(.top, 12)
+                    } label: {
+                        HStack(spacing: 20) {
+                            if let time = row.detectedTime {
+                                Text(time, style: .time).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            Text(row.text).font(.system(size: 15, weight: .medium))
+                        }
                     }
-                }.reviewEntrance(delay: 0.12)
-                ForEach(meeting.current.questions) { QuestionCard(row: $0) }
-            }.frame(maxWidth: 740).padding(22).frame(maxWidth: .infinity)
-        }.background(.quaternary.opacity(0.25))
+                }
+            }.frame(maxWidth: 870).padding(24).frame(maxWidth: .infinity)
+        }
     }
+
+    private var reviewTitle: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("会議の振り返り").font(.system(size: 27, weight: .bold))
+            Text(name(meeting.current)).foregroundStyle(.secondary)
+        }
+    }
+
+    private var reviewActions: some View {
+        HStack(spacing: 12) {
+            Button("ホームに戻る", systemImage: "house") { go(.home) }
+                .buttonStyle(MeetingActionStyle(primary: false))
+            if !meeting.current.questions.isEmpty || !meeting.items.isEmpty {
+                Button("会議を再開", systemImage: "play.fill") { prepare(meeting.current) }
+                    .buttonStyle(MeetingActionStyle()).disabled(meeting.saveFailed)
+            }
+        }
+    }
+
 }
 
 private extension Destination {
@@ -617,6 +742,7 @@ private extension Destination {
 
 private struct Transcript: View {
     let meeting: Meeting
+    let showPoints: Bool
     @Binding var seen: Int
     @Binding var entries: [TranscriptEntry]
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -639,7 +765,14 @@ private struct Transcript: View {
         let points = meeting.clarifications?.points ?? []
         ScrollViewReader { reader in
             VStack(spacing: 0) {
-            if let list = meeting.clarifications {
+            HStack {
+                Text("質問と回答").font(MeetingStyle.title)
+                Spacer()
+                if let ask = meeting.ask {
+                    AskButton(ask: ask).buttonStyle(MeetingActionStyle())
+                }
+            }.padding(.horizontal, 24).padding(.vertical, 18)
+            if showPoints, let list = meeting.clarifications {
                 ClarificationStrip(list: list, compact: false)
                     .padding(.horizontal, 20).padding(.vertical, 10)
                 Divider()
@@ -661,7 +794,7 @@ private struct Transcript: View {
                     }
                     if meeting.resumed && rows.count == meeting.previousCount { boundary }
                     Color.clear.frame(height: 1).id("end")
-                }.frame(maxWidth: 740).padding(20).frame(maxWidth: .infinity)
+                }.frame(maxWidth: 740).padding(.horizontal, 28).padding(.vertical, 8).frame(maxWidth: .infinity)
             }
             .overlay { if rows.isEmpty && points.isEmpty { MeetingStandby(phase: meeting.phase, meter: meeting.audioMeter) } }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -706,7 +839,7 @@ private struct Transcript: View {
             }
             .motion(!following || focusedRow != nil)
             }
-        }.background(.quaternary.opacity(0.25))
+        }.background(MeetingStyle.paper)
     }
 
     private var boundary: some View {

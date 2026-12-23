@@ -183,6 +183,18 @@ public final class FollowUps {
         }
     }
 
+    public func updateAssignment(_ original: FollowUp, owner: String, deadline: String,
+                                 meeting: MeetingRecord, history: HistoryStore) throws {
+        guard meeting.id == meetingID, let index = accepted.firstIndex(of: original) else {
+            throw SQLite.Failure.invalidRecord
+        }
+        let edited = try history.updateAssignment(original, owner: owner, deadline: deadline, for: meeting.id)
+        accepted[index] = edited
+        for i in pending.indices where pending[i].item.id == original.id {
+            pending[i].previous = edited
+        }
+    }
+
     public func dismiss(_ id: UUID) { pending.removeAll { $0.id == id } }
     public func discard() { pending.removeAll() }
 
