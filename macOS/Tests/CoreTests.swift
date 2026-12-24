@@ -247,6 +247,25 @@ private actor InvocationList {
     #expect(try store.meetings().map(\.id) == [second.id])
 }
 
+@Test @MainActor func sidebarInsertionUsesGapBeforeRemovingSource() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = MeetingPreferences(defaults: defaults)
+    let rows: [MeetingPreferences.ProjectRowID] = [.project("A"), .history("B"), .project("C")]
+    settings.moveProject(rows[0], toInsertionIndex: 2, in: rows)
+    #expect(settings.orderedProjects(rows) == [rows[1], rows[0], rows[2]])
+    settings.moveProject(rows[1], toInsertionIndex: 3, in: settings.orderedProjects(rows))
+    #expect(settings.orderedProjects(rows) == [rows[0], rows[2], rows[1]])
+    settings.moveProject(rows[2], toInsertionIndex: 0, in: settings.orderedProjects(rows))
+    let expected = [rows[2], rows[0], rows[1]]
+    #expect(settings.orderedProjects(rows) == expected)
+    for gap in [1, 2] {
+        settings.moveProject(rows[0], toInsertionIndex: gap, in: expected)
+        #expect(settings.orderedProjects(rows) == expected)
+    }
+}
+
 @Test @MainActor func sidebarOrderSurvivesReloadAndMissingProjects() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
