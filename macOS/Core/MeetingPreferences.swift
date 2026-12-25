@@ -37,6 +37,12 @@ public final class MeetingPreferences {
         return known + rows.filter { remaining.contains($0) }
     }
 
+    public func moveProject(_ source: ProjectRowID, toInsertionIndex index: Int, in rows: [ProjectRowID]) {
+        guard (0...rows.count).contains(index), let from = rows.firstIndex(of: source) else { return }
+        // Removing the source shifts every insertion point below it up by one.
+        moveProject(source, to: rows[index > from ? index - 1 : index], in: rows)
+    }
+
     public func moveProject(_ source: ProjectRowID, to target: ProjectRowID, in rows: [ProjectRowID]) {
         guard source != target, let from = rows.firstIndex(of: source),
               let to = rows.firstIndex(of: target) else { return }

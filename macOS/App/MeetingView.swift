@@ -11,6 +11,43 @@ private struct ProjectDrag: Codable, Transferable {
     }
 }
 
+private struct ProjectDropTarget: ViewModifier {
+    let move: (MeetingPreferences.ProjectRowID, Bool) -> Void
+    @ViewState private var height: CGFloat = 0
+    @ViewState private var insertAfter: Bool?
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .dropDestination(for: ProjectDrag.self) { items, session in
+                insertAfter = nil
+                if let source = items.first?.id {
+                    move(source, session.location.y >= height / 2)
+                }
+            }
+            .dropConfiguration { _ in DropConfiguration(operation: .move) }
+            .onDropSessionUpdated { session in
+                switch session.phase {
+                case .entering, .active:
+                    insertAfter = session.location.y >= height / 2
+                default:
+                    insertAfter = nil
+                }
+            }
+            .overlay(alignment: insertAfter == true ? .bottom : .top) {
+                if let insertAfter {
+                    Capsule().fill(MeetingStyle.blue).frame(height: 2)
+                        .overlay(alignment: .leading) {
+                            Circle().fill(MeetingStyle.blue).frame(width: 6, height: 6)
+                        }
+                        .offset(y: insertAfter ? 1 : -1)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
 private struct ProjectFolderIcon: View {
     let expanded: Bool
 
@@ -248,6 +285,10 @@ struct MeetingView: View {
                 }
                 .buttonStyle(.plain).help(title)
                 .draggable(ProjectDrag(id: id)) { Label(title, systemImage: "folder").padding(6) }
+                .dragConfiguration(DragConfiguration(
+                    operationsWithinApp: .init(allowCopy: false, allowMove: true),
+                    operationsOutsideApp: .init(allowCopy: false)
+                ))
                 .contextMenu {
                     if let index = order.firstIndex(of: id) {
                         Button("上へ移動", systemImage: "arrow.up") {
@@ -280,11 +321,12 @@ struct MeetingView: View {
                 else if hoveredProject == id { hoveredProject = nil }
             }
         }.padding(.horizontal, 6)
-            .dropDestination(for: ProjectDrag.self) { items, _ in
-                if let source = items.first?.id {
-                    meeting.preferences.moveProject(source, to: id, in: order)
-                }
-            }
+            .padding(.vertical, 1.5)
+            .modifier(ProjectDropTarget { source, after in
+                guard let index = order.firstIndex(of: id) else { return }
+                meeting.preferences.moveProject(source, toInsertionIndex: after ? index + 1 : index, in: order)
+            })
+            .padding(.vertical, -1.5)
     }
 
     private var sidebarProjects: [SidebarProject] {
