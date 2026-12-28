@@ -9,7 +9,10 @@ case "$action" in
     parent="$PWD/.build"
     ;;
   install)
-    parent=${MEET_DOCS_APPLICATIONS_DIR:-/Applications}
+    parent=$(bash macOS/applications-dir.sh)
+    if [[ -z "${MEET_DOCS_APPLICATIONS_DIR:-}" && "$parent" == "$HOME/Applications" ]]; then
+      mkdir -p "$parent"
+    fi
     if [[ "$parent" != /* || ! -d "$parent" || ! -w "$parent" ]]; then
       echo "アプリの配置先に書き込めません。既存の書き込み可能なフォルダを指定してください。" >&2
       echo "$parent" >&2
