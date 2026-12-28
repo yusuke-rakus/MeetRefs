@@ -26,9 +26,11 @@ else
     result=1
   fi
 fi
-parent=${MEET_DOCS_APPLICATIONS_DIR:-/Applications}
-if [[ -w "$parent" ]]; then
+parent=$(bash "$(dirname "$0")/applications-dir.sh")
+if [[ "$parent" == /* && -d "$parent" && -w "$parent" ]]; then
   printf '配置先: %s\n' "$parent"
+elif [[ -z "${MEET_DOCS_APPLICATIONS_DIR:-}" && "$parent" == "$HOME/Applications" && ! -e "$parent" && -w "$HOME" ]]; then
+  printf '配置先（インストール時に作成）: %s\n' "$parent"
 else
   printf '書き込めない配置先: %s\n' "$parent"
   result=1
