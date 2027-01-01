@@ -10,6 +10,10 @@ struct ClarificationStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var showing = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         let open = list.open
         let important = open.filter { $0.priority == .high }
@@ -49,6 +53,10 @@ struct PointActions: View {
     let list: Clarifications
     let point: ClarificationPoint
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         if point.state == .open {
             Button("解決済み") { list.mark(point.id, as: .manual) }
@@ -63,6 +71,10 @@ struct ClarificationCard: View {
     let list: Clarifications
     let point: ClarificationPoint
     @ViewState private var details = false
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -99,6 +111,10 @@ private struct ClarificationReview: View {
     let list: Clarifications
     @Environment(\.dismiss) private var dismiss
     @ViewState private var tab = 0
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         let resolved = list.points.filter { $0.state == .automatic || $0.state == .manual }

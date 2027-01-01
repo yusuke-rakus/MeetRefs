@@ -17,3 +17,7 @@ run = "bash macOS/doctor.sh"
 [tasks.check]
 description = "Swift のテストとアプリのビルドを実行"
 run = "bash macOS/check.sh"
+
+[tasks.ui-test]
+description = "テスト専用の Meet Docs で XCUITest を実行"
+run = "bash macOS/ui-test.sh"

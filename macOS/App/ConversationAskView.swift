@@ -7,6 +7,10 @@ struct AskButton: View {
     let ask: ConversationAsk
     @ViewState private var showing = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         Button("会話に質問", systemImage: "bubble.left.and.text.bubble.right") { showing = true }
             .sheet(isPresented: $showing) { ConversationAskView(ask: ask) }
@@ -17,6 +21,10 @@ private struct ConversationAskView: View {
     @Bindable var ask: ConversationAsk
     @Environment(\.dismiss) private var dismiss
     @ViewState private var expanded: Int?
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

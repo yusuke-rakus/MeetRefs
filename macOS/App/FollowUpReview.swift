@@ -9,13 +9,17 @@ struct FollowUpReview: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var discarding = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         VStack(spacing: 12) {
             HStack {
                 Label("決定・宿題", systemImage: "checklist").font(.title3.bold())
                 Text("未確認 \(list.pending.count)件").foregroundStyle(.secondary)
                 Spacer()
-                if meeting.phase == .running { Button("停止") { meeting.stop() } }
+                if meeting.phase == .running { Button("一時停止") { meeting.stop(as: .paused) } }
                 Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("採用した項目だけをこの会議の履歴に保存します。")
@@ -64,6 +68,10 @@ struct FollowUpReview: View {
 
 struct FollowUpSummary: View {
     let item: FollowUp
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         HStack(alignment: .top) {
             Text(item.summary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -88,6 +96,10 @@ private struct FollowUpEditor: View {
         self.draft = draft
         _item = ViewState(initialValue: draft.item)
     }
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -133,12 +145,16 @@ struct MeetingItem: View {
     var meeting: Meeting?
     @ViewState private var editing = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         let review = meeting?.phase == .stopped
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(item.kind.rawValue, systemImage: item.kind == .decision ? "checkmark.circle" : "checklist")
-                    .font(.headline).foregroundStyle(item.kind == .decision ? Color.green : MeetingStyle.blue)
+                    .font(.headline).foregroundStyle(item.kind == .decision ? Color.green : MeetingStyle.accent)
                 Spacer()
                 Text(pending ? (item.withdrawn ? "撤回案" : "未確認") : (item.withdrawn ? "撤回" : "採用済み"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -188,6 +204,10 @@ private struct AssignmentEditor: View {
         _owner = ViewState(initialValue: item.owner)
         _deadline = ViewState(initialValue: item.deadline)
     }
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

@@ -14,6 +14,15 @@ public struct Answer: Equatable, Sendable, Codable {
         self.source = source
     }
 
+    public var conclusion: String {
+        guard let end = summary.firstIndex(of: "。"), !summary.hasPrefix("発言より「") else { return summary }
+        return String(summary[...end])
+    }
+
+    public var detail: String {
+        String(summary.dropFirst(conclusion.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public var copyText: String {
         guard let source else { return summary }
         return [summary, source.title, source.url.absoluteString].joined(separator: "\n")
@@ -39,12 +48,13 @@ public enum SearchFailure: String, Error, Sendable, Codable {
 }
 
 public enum SearchStage: String, CaseIterable, Sendable, Codable {
-    case queued, login, searching, verify, shared, cached
+    case queued, login, searching, web, verify, shared, cached
     public var label: String {
         switch self {
-        case .queued: "回答待ち"
-        case .login: "ログイン確認"
+        case .queued: "質問を検出・回答待ち"
+        case .login: "ログインを確認中"
         case .searching: "Codex が回答を作成中"
+        case .web: "Web で情報を確認中"
         case .verify: "回答を検証中"
         case .shared: "同じ質問の回答を待機中"
         case .cached: "直近の回答を再利用"

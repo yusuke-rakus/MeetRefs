@@ -5,6 +5,10 @@ struct MeetingStandby: View {
     let phase: Meeting.Phase
     let meter: AudioMeter
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         VStack(spacing: 12) {
             if phase == .running {
@@ -53,6 +57,10 @@ private struct StandbyIllustration: View {
         return image.cropping(to: CGRect(x: 103, y: 72, width: 130, height: 115))
     }()
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         Group {
             if let artwork = Self.artwork {
@@ -76,6 +84,10 @@ struct AudioWaveform: View {
     let barWidth: CGFloat
     let spacing: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         let levels = meter.levels

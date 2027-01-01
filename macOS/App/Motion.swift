@@ -3,7 +3,7 @@ import SwiftUI
 private typealias LocalState<Value> = SwiftUI.State<Value>
 
 @MainActor enum Motion {
-    static let feedback = Animation.easeOut(duration: 0.14)
+    static let feedback = Animation.easeOut(duration: 0.15)
     static let change = Animation.easeInOut(duration: 0.18)
     static let layout = Animation.smooth(duration: 0.24)
     static let arrival = AnyTransition.opacity.combined(with: .offset(y: 8))
@@ -41,6 +41,10 @@ struct NavigationButtonStyle: ButtonStyle {
 
 struct SearchDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced)) { time in

@@ -9,6 +9,10 @@ struct KnowledgeControls: View {
     let meeting: Meeting
     private var knowledge: ProjectKnowledge { meeting.knowledge }
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         if !meeting.busy, let project = meeting.selectedProject {
             HStack {
@@ -34,6 +38,10 @@ struct KnowledgeControls: View {
 private struct DocumentList: View {
     let knowledge: ProjectKnowledge
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         if !knowledge.documents.isEmpty {
             ScrollView {
@@ -58,6 +66,10 @@ private struct DocumentList: View {
 
 struct KnowledgeSearch: View {
     @Bindable var knowledge: ProjectKnowledge
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

@@ -181,7 +181,8 @@ final class ChildProcess: @unchecked Sendable {
 
 func runCommand(
     _ binary: String, _ arguments: [String], environment: [String: String], directory: URL,
-    input: Data = Data(), maxBytes: Int = 4 * 1024 * 1024, mergeDiagnostics: Bool = false
+    input: Data = Data(), maxBytes: Int = 4 * 1024 * 1024, mergeDiagnostics: Bool = false,
+    onLine: (@Sendable (Data) async -> Void)? = nil
 ) async throws -> CommandResult {
     try Task.checkCancellation()
     let child = try ChildProcess(binary, arguments, environment: environment, directory: directory,
@@ -192,7 +193,17 @@ func runCommand(
             try child.write(input)
             child.closeInput()
             var data = Data()
-            for try await chunk in output { data.append(chunk) }
+            var lineStart = 0
+            for try await chunk in output {
+                let offset = data.count
+                data.append(chunk)
+                if let onLine {
+                    for end in data[offset...].indices where data[end] == 10 {
+                        await onLine(Data(data[lineStart..<end]))
+                        lineStart = end + 1
+                    }
+                }
+            }
             let status = await child.wait()
             try Task.checkCancellation()
             return CommandResult(status: status, output: data)

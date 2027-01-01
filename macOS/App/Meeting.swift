@@ -52,6 +52,8 @@ final class Meeting {
     init(history: HistoryStore = HistoryStore()) {
         self.history = history
         answerPins = AnswerPins(history: history)
+        do { try history.recoverRecordings() }
+        catch { problem = "中断した記録を確認できませんでした。" }
     }
 
     private func saveHistory(at index: Int) {
@@ -83,6 +85,7 @@ final class Meeting {
     func deleteHistory(_ id: UUID) throws {
         guard id != current.id || (!busy && !hasPending) else { return }
         try history.remove(id)
+        generations.removeValue(forKey: id)?.cancel()
         historyRevision += 1
         answerPins.reload()
         if id == current.id {
@@ -103,7 +106,13 @@ final class Meeting {
     var problem: String?
     var needsScreenPermission = false
     var microphone = false
-    var microphoneBusy = false
+    var microphoneUnknown = true
+    private(set) var microphoneMuted = false
+    private(set) var recordingStart: ContinuousClock.Instant?
+    private var requests: [UUID: (question: String, topic: String)] = [:]
+    private var stopState: RunState = .interrupted
+    private var activeRun: Recording?
+    @ObservationIgnored private var generations: [UUID: Task<Void,Never>] = [:]
     var microphoneProblem = false
     var loadingProjects = false
     let audioMeter = AudioMeter()
@@ -129,6 +138,7 @@ final class Meeting {
     }
 
     func refreshBrowsers() {
+        guard !isUITestApp else { return }
         browsers = Browser.running()
         if busy {
             if let browserID, !browsers.contains(where: { $0.id == browserID }) {
@@ -143,6 +153,7 @@ final class Meeting {
     }
 
     func loadProjects() {
+        guard !isUITestApp else { return }
         guard !busy else { return }
         projectsTask?.cancel()
         projectIssue = false
@@ -172,6 +183,7 @@ final class Meeting {
     }
 
     func start(resuming id: UUID? = nil) {
+        guard !isUITestApp else { return }
         if hasPending { reviewingFollowUps = true; return }
         guard !busy, !loadingProjects || projectID.isEmpty, let browser = browsers.first(where: { $0.id == browserID }) else { return }
         problem = nil
@@ -202,6 +214,9 @@ final class Meeting {
             projectsTask?.cancel()
             loadingProjects = false
         }
+        stopState = .interrupted
+        microphoneUnknown = true
+        microphoneMuted = false
         phase = .starting
         microphone = false
         microphoneProblem = false
@@ -220,31 +235,96 @@ final class Meeting {
         meetingTask = Task { await run(browser: browser, judge: judge, useContext: useContext, clarify: clarify) }
     }
 
-    func setMicrophone(_ enabled: Bool) {
-        guard phase == .running, let capture, !microphoneBusy else { return }
-        microphoneBusy = true
-        microphoneProblem = false
-        microphoneTask = Task {
-            do {
-                let changed = try await capture.setMicrophone(enabled)
-                guard !Task.isCancelled else { return }
-                microphone = capture.microphone
-                microphoneProblem = !changed
-            } catch {
-                guard !Task.isCancelled else { return }
-                microphone = false
-                if !enabled {
-                    stop(message: "マイクを停止できなかったため、音声取得を終了しました。")
-                } else {
-                    microphoneProblem = true
+    func end(_ run: Recording) {
+        do {
+            if let job = try history.finishRecording(run, as: .ended) { generate(job) }
+            historyRevision += 1
+        } catch { problem = "会議を終了できませんでした。" }
+    }
+
+    private func generate(_ job: Generation) {
+        let id = job.run.meeting
+        generations[id]?.cancel()
+        generations[id] = Task {
+            defer {
+                if !Task.isCancelled {
+                    generations[id] = nil
+                    historyRevision += 1
                 }
             }
-            microphoneBusy = false
+            do {
+                let codex = try Self.codex()
+                let archive = try history.archive(id)
+                guard archive.run == job.run else { return }
+                let minutes = try await codex.minutes(for: archive)
+                try Task.checkCancellation()
+                try history.complete(job, minutes: minutes)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let reason = (error as? SearchFailure)?.message ?? "議事録を生成できませんでした。"
+                do { try history.complete(job, minutes: nil, failure: reason) }
+                catch { problem = "議事録の状態を保存できませんでした。" }
+            }
         }
     }
 
-    func stop(message: String? = nil) {
+    private func monitor(_ browser: Browser, capture: BrowserCapture, run: Recording) async {
+        let observer = MeetMicrophone(pid: browser.id)
+        var gap = false
+        let start = clock.now
+        while !Task.isCancelled && phase == .running {
+            let requested = clock.now
+            let reading = browser.bundleID.hasPrefix("com.google.Chrome") ? await observer.read() : nil
+            guard !Task.isCancelled else { break }
+            let state = requested.duration(to: clock.now) < .milliseconds(250) ? reading : nil
+            if state != true { capture.confirmMicrophone(false) }
+            if state != true && !capture.microphone { microphoneProblem = false }
+            microphoneUnknown = state == nil
+            microphoneMuted = state == false
+            microphone = state == true && capture.microphone
+            let unavailable = microphoneUnknown || (state == true && !microphone)
+            if unavailable != gap {
+                gap = unavailable
+                do { try history.microphoneGap(run, missing: gap, at: milliseconds(start.duration(to: clock.now))) }
+                catch { stop(message: "マイクの記録状態を保存できませんでした。"); break }
+            }
+            if microphone { capture.confirmMicrophone(true) }
+            if (state == true) != capture.microphone {
+                do {
+                    let changed = try await capture.setMicrophone(state == true)
+                    microphoneProblem = !changed
+                } catch { microphoneProblem = true }
+            }
+            try? await Task.sleep(for: .milliseconds(microphoneProblem ? 1000 : 80))
+        }
+    }
+
+    func loadSampleMeeting() {
+        guard isUITestApp, !busy else { return }
+        let search = MeetingSearch { _, progress in
+            await progress(.searching)
+            return Answer(summary: "約43分12秒です。30日間を基準に計算しています。", source: nil)
+        }
+        activeSearch = search
+        recordingStart = clock.now
+        browsers = [Browser(id: 1, name: "Google Chrome", bundleID: "sample")]
+        browserID = 1
+        current = MeetingRecord(projectName: "サンプル定例")
+        var row = QuestionRow(text: "稼働率99.9%なら月に何分停止できますか？", detectedAt: clock.now,
+                              transcriptionMS: nil, judgementMS: 0)
+        row.finish(.failure(.network), now: clock.now)
+        requests[row.id] = (row.text, "稼働率")
+        current.questions = [row]
+        phase = .running
+        meetingTask = Task {
+            for await event in search.events { display(event) }
+            phase = .stopped
+        }
+    }
+
+    func stop(message: String? = nil, as state: RunState = .interrupted) {
         guard phase == .starting || phase == .running else { return }
+        stopState = state
         phase = .stopping
         clearContext()
         status = "停止中"
@@ -266,6 +346,8 @@ final class Meeting {
         context?.stop()
         context = nil
         activeSearch = nil
+        requests.removeAll()
+        recordingStart = nil
     }
 
     func confirmContext(_ id: UUID, topic: String) {
@@ -274,7 +356,19 @@ final class Meeting {
         current.questions.append(row)
         saveHistory(at: current.questions.count - 1)
         // The confirmed text includes the subject, so two identical pronouns can't share a cache entry.
+        requests[row.id] = (row.text, topic)
         Task { await search.submit(row.id, question: row.text, topic: topic) }
+    }
+
+    func retryAction(for row: QuestionRow) -> (() -> Void)? {
+        guard phase == .running, case .failure(let reason) = row.result, reason != .stopped,
+              let request = requests[row.id], let search = activeSearch else { return nil }
+        return { [weak self] in
+            guard let self, phase == .running, activeSearch === search,
+                  let index = current.questions.firstIndex(where: { $0.id == row.id }),
+                  current.questions[index].retry(at: clock.now) else { return }
+            Task { await search.submit(row.id, question: request.question, topic: request.topic) }
+        }
     }
 
     private static func codex() throws -> Codex {
@@ -286,10 +380,11 @@ final class Meeting {
 
     private func run(browser: Browser, judge: any QuestionSession, useContext: Bool, clarify: Bool) async {
         let (inputs, audio) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(40))
+        let (micInputs, micAudio) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(40))
         let (levels, levelUpdates) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        var recognizer: SpeechAnalyzer?
+        var analyzers: [SpeechAnalyzer] = []
         var searches: MeetingSearch?
-        var speechTask: Task<Void, Never>?
+        var speechTasks: [Task<Void,Never>] = []
         var renderTask: Task<Void, Never>?
 
         do {
@@ -304,10 +399,13 @@ final class Meeting {
             try await judge.prepare { [weak self] detail in await self?.setProgress(detail) }
 
             let analyzer = SpeechAnalyzer(modules: [transcriber])
-            recognizer = analyzer
+            let micTranscriber = try await prepareSpeech()
+            let micAnalyzer = SpeechAnalyzer(modules: [micTranscriber])
+            analyzers = [analyzer, micAnalyzer]
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
             else { throw CaptureProblem.audioFormat }
             try await analyzer.prepareToAnalyze(in: format)
+            try await micAnalyzer.prepareToAnalyze(in: format)
             try Task.checkCancellation()
 
             let search = MeetingSearch(provider: codex.search)
@@ -325,32 +423,49 @@ final class Meeting {
 
             typealias SpeechTurn = (String, Int?, ConversationContext.Turn?)
             let (turns, utterances) = AsyncStream<SpeechTurn>.makeStream(bufferingPolicy: .bufferingNewest(3))
-            speechTask = Task {
-                defer { utterances.finish() }
-                do {
-                    for try await result in transcriber.results where result.isFinal {
-                        guard !Task.isCancelled else { return }
-                        let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { continue }
-                        let latency = startedAt.map { milliseconds($0.duration(to: clock.now)) }
-                        let ended = result.range.end.seconds
-                        let timing = latency.flatMap { duration in
-                            ended.isFinite && ended >= 0 && ended < Double(duration) / 1000
-                                ? duration - Int(ended * 1000) : nil
+            for (mic, transcriber) in [(false, transcriber), (true, micTranscriber)] {
+                speechTasks.append(Task {
+                    var sequence = 0
+                    do {
+                        for try await result in transcriber.results where result.isFinal {
+                            guard !Task.isCancelled else { return }
+                            let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty else { continue }
+                            guard let run = activeRun else { continue }
+                            sequence += 1
+                            let range = result.range
+                            let start = range.start.seconds.isFinite ? max(0, Int(range.start.seconds * 1000)) : 0
+                            let finish = range.end.seconds.isFinite ? max(start, Int(range.end.seconds * 1000)) : start
+                            do {
+                                try history.appendLine(run, mic: mic, sequence: sequence, start: start, end: finish, text: text)
+                            } catch {
+                                problem = "発言の保存に失敗しました。"
+                                stopState = .interrupted
+                                stop(message: problem)
+                                return
+                            }
+                            guard phase == .running else { continue }
+                            let latency = startedAt.map { milliseconds($0.duration(to: clock.now)) }
+                            let ended = result.range.end.seconds
+                            let timing = latency.flatMap { duration in
+                                ended.isFinite && ended >= 0 && ended < Double(duration) / 1000
+                                    ? duration - Int(ended * 1000) : nil
+                            }
+                            let end = clock.now.advanced(by: .milliseconds(-(timing ?? 0)))
+                            let turn = context?.append(text, end: end)
+                            glossary.receive(text)
+                            utterances.yield((text, timing, turn))
                         }
-                        let end = clock.now.advanced(by: .milliseconds(-(timing ?? 0)))
-                        let turn = context?.append(text, end: end)
-                        glossary.receive(text)
-                        utterances.yield((text, timing, turn))
+                    } catch {
+                        if !Task.isCancelled { stop(message: "日本語の文字起こしが中断されました。") }
                     }
-                } catch {
-                    if !Task.isCancelled { stop(message: "日本語の文字起こしが中断されました。") }
-                }
+                })
             }
             try await analyzer.start(inputSequence: inputs)
+            try await micAnalyzer.start(inputSequence: micInputs)
 
             let capture = try await BrowserCapture(
-                browser: browser, format: format, input: audio, levels: levelUpdates, started: { [weak self] in
+                browser: browser, format: format, input: audio, micInput: micAudio, levels: levelUpdates, started: { [weak self] in
                     Task { @MainActor in self?.startedAt = .now }
                 }, interrupted: { [weak self] error in
                     Task { @MainActor in self?.stop(message: error.errorDescription) }
@@ -360,7 +475,17 @@ final class Meeting {
             try Task.checkCancellation()
             try await capture.start()
             try Task.checkCancellation()
+            let run: Recording
+            do { run = try history.beginRecording(current) }
+            catch {
+                problem = "会話履歴を保存できないため記録を開始できません。"
+                throw CancellationError()
+            }
+            activeRun = run
+            generations.removeValue(forKey: current.id)?.cancel()
+            recordingStart = startedAt ?? clock.now
             phase = .running
+            microphoneTask = Task { await monitor(browser, capture: capture, run: run) }
             status = "ブラウザの音声を待機中"
 
             let meterTask = Task {
@@ -395,6 +520,7 @@ final class Meeting {
                         current.questions.append(row)
                         saveHistory(at: current.questions.count - 1)
                         if case .direct(let excerpt, let topic) = question {
+                            requests[row.id] = (excerpt, topic)
                             await search.submit(row.id, question: excerpt, topic: topic)
                         }
                     }
@@ -428,31 +554,58 @@ final class Meeting {
 
         phase = .stopping
         clearContext()
-        audio.finish()
         levelUpdates.finish()
         let currentCapture = capture
         currentCapture?.quiesce()
         let currentMicTask = microphoneTask
         currentMicTask?.cancel()
-        speechTask?.cancel()
+        audio.finish()
+        micAudio.finish()
+        let drain = activeRun != nil
+        let pending = analyzers
+        // The meeting task is cancelled on stop. Drain both recognition streams independently.
+        let finalization = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for analyzer in pending {
+                    group.addTask {
+                        if drain {
+                            do { try await analyzer.finalizeAndFinishThroughEndOfInput(); return }
+                            catch { await self.finalizationFailed() }
+                        }
+                        await analyzer.cancelAndFinishNow()
+                    }
+                }
+            }
+        }
         // Release capture, cancel searches, and shut down the question session together.
         await withTaskGroup(of: Void.self) { group in
             group.addTask { [searches] in await searches?.stop() }
-            group.addTask { [recognizer] in await recognizer?.cancelAndFinishNow() }
             group.addTask { await judge.finish() }
             await currentCapture?.stop()
         }
+        await finalization.value
+        for task in speechTasks { await task.value }
+        if let run = activeRun {
+            do {
+                if let job = try history.finishRecording(run, as: stopState) { generate(job) }
+            } catch { problem = "記録を終了できませんでした。" }
+        }
+        activeRun = nil
         await renderTask?.value
         await currentMicTask?.value
         capture = nil
         microphoneTask = nil
         microphone = false
-        microphoneBusy = false
+        microphoneUnknown = true
         meetingTask = nil
         phase = .stopped
         status = "停止済み"
         historyRevision += 1
         refreshBrowsers()
+    }
+
+    private func finalizationFailed() {
+        problem = "末尾の発言を確定できませんでした。"
     }
 
     private func prepareSpeech() async throws -> SpeechTranscriber {
@@ -482,10 +635,11 @@ final class Meeting {
         switch event {
         case let .progress(id, stage):
             if let index = current.questions.firstIndex(where: { $0.id == id }) {
-                current.questions[index].advance(to: stage, now: now)
+                if current.questions[index].stage != stage { current.questions[index].advance(to: stage, now: now) }
             }
         case let .finished(id, result):
             if let index = current.questions.firstIndex(where: { $0.id == id }) {
+                if case .success = result { requests.removeValue(forKey: id) }
                 current.questions[index].finish(result, now: now)
                 saveHistory(at: index)
             }

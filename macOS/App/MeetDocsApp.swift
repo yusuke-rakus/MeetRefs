@@ -9,6 +9,18 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var meeting: Meeting?
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Xcode records the primary display even when another display has focus.
+        guard isUITestApp, let screen = NSScreen.screens.first,
+              let window = NSApp.windows.first(where: { $0.title == "Meet Docs" }) else { return }
+        if ProcessInfo.processInfo.environment["MEET_DOCS_SAMPLE"] == "compact" {
+            window.setContentSize(NSSize(width: 390, height: 590))
+        }
+        let frame = screen.visibleFrame
+        window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2,
+                                      y: frame.midY - window.frame.height / 2))
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let meeting else { return .terminateNow }
         if meeting.hasPending {
@@ -34,10 +46,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// Only the separately packaged UI test app uses disposable data.
+let isUITestApp = Bundle.main.bundleIdentifier?.hasPrefix("com.yusukematsumoto.meetdocs.uitestapp.") == true
+
 @main
 struct MeetDocsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @ViewState private var meeting = Meeting()
+    @ViewState private var meeting: Meeting = {
+        guard isUITestApp else { return Meeting() }
+        let directory = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "History")
+        return Meeting(history: HistoryStore(directory: directory))
+    }()
     @ViewState private var settingsRequested = false
     @Environment(\.openWindow) private var openWindow
 
@@ -45,8 +64,12 @@ struct MeetDocsApp: App {
         Window("Meet Docs", id: "meeting") {
             MeetingView(meeting: meeting, settingsRequested: $settingsRequested)
                 .environment(meeting.answerPins)
+                .preferredColorScheme(isUITestApp && ProcessInfo.processInfo.environment["MEET_DOCS_SAMPLE"] == "compact" ? .dark : nil)
                 .frame(minWidth: 370, minHeight: 470)
                 .onAppear {
+                    #if DEBUG
+                    HotReload.shared.start()
+                    #endif
                     delegate.meeting = meeting
                     meeting.refreshBrowsers()
                     meeting.loadProjects()
@@ -54,6 +77,7 @@ struct MeetDocsApp: App {
                 .onDisappear { meeting.stop() }
         }
         .defaultSize(width: 1280, height: 820)
+        .restorationBehavior(isUITestApp ? .disabled : .automatic)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("設定…") {
@@ -69,19 +93,25 @@ struct MeetDocsApp: App {
 struct QuestionCard: View {
     let row: QuestionRow
     var showHeading = true
+    var latest = false
+    var retry: (() -> Void)?
     @ViewState private var expanded = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if showHeading, let time = row.detectedTime {
                 Text(time, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             if showHeading {
-                Text(row.text).font(.system(size: 18, weight: .bold))
+                Text(row.text).font(.headline).foregroundStyle(.secondary)
                     .textSelection(.enabled).accessibilityLabel("質問、\(row.text)")
             }
             VStack(alignment: .leading, spacing: 6) {
-                AnswerContent(row: row, highlighted: true)
+                AnswerContent(row: row, highlighted: latest, retry: retry)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { expanded.toggle() } label: {
                     HStack(spacing: 5) {
@@ -135,6 +165,10 @@ struct QuestionSettings: View {
     @ViewState private var modelListRevision = 0
     @ViewState private var result: String?
     @ViewState private var saved = false
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         Form {
@@ -242,6 +276,7 @@ struct QuestionSettings: View {
     }
 
     private func loadModels() async {
+        guard !isUITestApp else { return }
         refreshingModels = true
         modelListStatus = "モデル一覧を取得中…"
         defer { if !Task.isCancelled { refreshingModels = false } }

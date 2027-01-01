@@ -20,6 +20,10 @@ enum PanelShortcut: String, CaseIterable {
 struct AnswerPanelSettings: View {
     @AppStorage(PanelShortcut.preference) private var shortcut = PanelShortcut.m
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         Section {
             Picker("小窓の表示・非表示", selection: $shortcut) {

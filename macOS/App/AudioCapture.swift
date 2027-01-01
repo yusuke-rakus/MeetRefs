@@ -58,6 +58,7 @@ final class BrowserCapture {
 
     init(
         browser: Browser, format: AVAudioFormat, input: AsyncStream<AnalyzerInput>.Continuation,
+        micInput: AsyncStream<AnalyzerInput>.Continuation,
         levels: AsyncStream<Float>.Continuation, started: @escaping @Sendable () -> Void,
         interrupted: @escaping @Sendable (CaptureProblem) -> Void
     ) async throws {
@@ -73,7 +74,7 @@ final class BrowserCapture {
         guard let display else { throw CaptureProblem.browserUnavailable }
 
         let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
-        output = AudioOutput(format: format, input: input, levels: levels, started: started, interrupted: interrupted)
+        output = AudioOutput(format: format, input: input, micInput: micInput, levels: levels, started: started, interrupted: interrupted)
         stream = SCStream(filter: filter, configuration: Self.configuration(microphone: false), delegate: output)
         try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: output.queue)
         try stream.addStreamOutput(output, type: .microphone, sampleHandlerQueue: output.queue)
@@ -100,10 +101,12 @@ final class BrowserCapture {
         guard !closed, !Task.isCancelled else { return false }
         try await stream.updateConfiguration(Self.configuration(microphone: enabled))
         guard !closed, !Task.isCancelled else { return false }
-        if enabled { output.setMicrophone(true) }
+
         microphone = enabled
         return true
     }
+
+    func confirmMicrophone(_ enabled: Bool) { output.setMicrophone(enabled) }
 
     func quiesce() {
         closed = true
@@ -127,8 +130,11 @@ final class BrowserCapture {
 }
 
 private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    // ScreenCaptureKit callbacks, the mixer and the timer share this serial queue.
+    // ScreenCaptureKit callbacks, the channel buffers and the timer share this serial queue.
     let queue = DispatchQueue(label: "Meet Docs audio")
+    private let micInput: AsyncStream<AnalyzerInput>.Continuation
+    private var micAnalysisConverter: AVAudioConverter?
+    private var confirmed: ContinuousClock.Instant?
     private let input: AsyncStream<AnalyzerInput>.Continuation
     private let levels: AsyncStream<Float>.Continuation
     private let started: @Sendable () -> Void
@@ -152,11 +158,13 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     init(
         format: AVAudioFormat, input: AsyncStream<AnalyzerInput>.Continuation,
+        micInput: AsyncStream<AnalyzerInput>.Continuation,
         levels: AsyncStream<Float>.Continuation, started: @escaping @Sendable () -> Void,
         interrupted: @escaping @Sendable (CaptureProblem) -> Void
     ) {
         analysisFormat = format
         self.input = input
+        self.micInput = micInput
         self.levels = levels
         self.started = started
         self.interrupted = interrupted
@@ -175,15 +183,21 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     func setMicrophone(_ allowed: Bool) {
         queue.sync {
-            microphoneAllowed = allowed
-            if !allowed {
+            if !allowed || confirmed.map({ $0.duration(to: clock.now) > .milliseconds(300) }) == true {
                 microphoneBlocks.removeAll()
                 microphoneConverter = nil
             }
+            confirmed = allowed ? clock.now : nil
+            microphoneAllowed = allowed
         }
     }
 
-    func stop() { queue.sync { stopOnQueue() } }
+    func stop() {
+        queue.sync {
+            if !stopped { flush(draining: true) }
+            stopOnQueue()
+        }
+    }
 
     private func stopOnQueue() {
         stopped = true
@@ -192,6 +206,7 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
         browserBlocks.removeAll()
         microphoneBlocks.removeAll()
         input.finish()
+        micInput.finish()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -258,34 +273,36 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
     }
 
-    private func flush() {
+    private func flush(draining: Bool = false) {
         guard !stopped, let readyAt,
               let buffer = AVAudioPCMBuffer(pcmFormat: mixFormat, frameCapacity: AVAudioFrameCount(block)),
-              let mixed = buffer.floatChannelData?[0] else { return }
+              let samples = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = buffer.frameCapacity
-        while self.readyAt.map({ $0 <= clock.now }) == true {
+        let last = max(browserBlocks.keys.max() ?? -1, microphoneBlocks.keys.max() ?? -1)
+        while draining ? position <= last : self.readyAt.map({ $0 <= clock.now }) == true {
             let browser = browserBlocks.removeValue(forKey: position)
             let microphone = microphoneBlocks.removeValue(forKey: position)
-            for index in 0..<block {
-                mixed[index] = max(-1, min(1, (browser?[index] ?? 0) + (microphone?[index] ?? 0)))
+            // Only forward delayed mic blocks if a later observation still confirmed unmute.
+            let end = (self.readyAt ?? readyAt) - .milliseconds(150)
+            let verified = confirmed.map { $0 >= end && $0.duration(to: clock.now) < .milliseconds(300) } ?? false
+            var level: Float = 0
+            for mic in [false,true] {
+                let frames = mic ? (verified ? microphone : nil) : browser
+                for i in 0..<block { samples[i] = frames?[i] ?? 0 }
+                level = max(level, audioMeterLevel(for: UnsafeBufferPointer(start: samples, count: block)))
+                let converted = mic ? convertPCM(buffer, to: analysisFormat, using: &micAnalysisConverter)
+                                    : convertPCM(buffer, to: analysisFormat, using: &analysisConverter)
+                guard let converted else { stopOnQueue(); interrupted(.audioFormat); return }
+                if case .dropped = (mic ? micInput : input).yield(AnalyzerInput(buffer: converted)) {
+                    stopOnQueue()
+                    interrupted(.audioInterrupted)
+                    return
+                }
             }
-            guard let converted = convertPCM(buffer, to: analysisFormat, using: &analysisConverter) else {
-                stopOnQueue()
-                interrupted(.audioFormat)
-                return
-            }
-            if !sentAudio {
-                started()
-                sentAudio = true
-            }
-            if case .dropped = input.yield(AnalyzerInput(buffer: converted)) {
-                stopOnQueue()
-                interrupted(.audioInterrupted)
-                return
-            }
-            levels.yield(audioMeterLevel(for: UnsafeBufferPointer(start: mixed, count: block)))
+            if !sentAudio { started(); sentAudio = true }
+            levels.yield(level)
             position += Int64(block)
-            self.readyAt = self.readyAt.map { $0 + .milliseconds(100) } ?? readyAt
+            self.readyAt = self.readyAt.map { $0 + .milliseconds(100) }
         }
     }
 }

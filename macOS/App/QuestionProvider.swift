@@ -57,6 +57,7 @@ enum QuestionProvider: String {
     }
 
     func readCredential() throws -> String {
+        if isUITestApp { return "" }
         var result: CFTypeRef?
         var lookup = credentialQuery
         lookup[kSecReturnData as String] = true
@@ -68,6 +69,7 @@ enum QuestionProvider: String {
     }
 
     func storeCredential(_ credential: String) throws {
+        if isUITestApp { return }
         let query = credentialQuery
         if credential.isEmpty {
             let status = SecItemDelete(query as CFDictionary)

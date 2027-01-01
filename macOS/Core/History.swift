@@ -34,6 +34,16 @@ public struct QuestionRow: Identifiable, Sendable {
         self.judgementMS = judgementMS
     }
 
+    public mutating func retry(at now: ContinuousClock.Instant) -> Bool {
+        guard case .failure(let failure) = result, failure != .stopped, detectedAt != nil else { return false }
+        result = nil
+        totalMS = nil
+        timings.removeAll()
+        detectedAt = now
+        advance(to: .queued, now: now)
+        return true
+    }
+
     public mutating func advance(to next: SearchStage?, now: ContinuousClock.Instant) {
         if let stage, let stageSince {
             timings.append(Timing(stage: stage, milliseconds: milliseconds(stageSince.duration(to: now))))
@@ -95,6 +105,7 @@ public struct MeetingRecord: Identifiable, Sendable {
     public let started: Date
     public let projectName: String?
     public var questions: [QuestionRow] = []
+    public fileprivate(set) var runState: RunState?
     public fileprivate(set) var savedQuestionCount = 0
     public fileprivate(set) var savedFollowUpCount = 0
 
@@ -147,10 +158,11 @@ public struct HistoryStore: Sendable {
                 PRIMARY KEY(meeting_id, id)
             ) STRICT
             """)
+        try db.migrateMinutes()
         return db
     }
 
-    private func ensureMeeting(_ meeting: MeetingRecord, in db: SQLite) throws {
+    func ensureMeeting(_ meeting: MeetingRecord, in db: SQLite) throws {
         try db.execute("""
             INSERT INTO meetings(id, started, project_name) VALUES (?, ?, ?)
             ON CONFLICT(id) DO NOTHING
@@ -276,7 +288,8 @@ public struct HistoryStore: Sendable {
         try database().query("""
             SELECT id, started, project_name,
                 (SELECT count(*) FROM questions WHERE meeting_id = meetings.id),
-                (SELECT count(*) FROM follow_ups WHERE meeting_id = meetings.id)
+                (SELECT count(*) FROM follow_ups WHERE meeting_id = meetings.id),
+                (SELECT state FROM meeting_runs WHERE meeting_id = meetings.id ORDER BY number DESC LIMIT 1)
             FROM meetings ORDER BY started DESC, rowid DESC
             """) { row in
             guard let id = SQLite.text(row, 0).flatMap(UUID.init(uuidString:)) else {
@@ -286,6 +299,7 @@ public struct HistoryStore: Sendable {
             var record = MeetingRecord(id: id, started: started, projectName: SQLite.text(row, 2))
             record.savedQuestionCount = Int(sqlite3_column_int64(row, 3))
             record.savedFollowUpCount = Int(sqlite3_column_int64(row, 4))
+            record.runState = SQLite.text(row, 5).flatMap(RunState.init)
             records.append(record)
         }
         return records
@@ -297,7 +311,7 @@ public struct HistoryStore: Sendable {
         }
         record.questions = try questions(for: id)
         let items = try followUps(for: id)
-        guard !record.questions.isEmpty || !items.isEmpty else { throw SQLite.Failure.invalidRecord }
+        guard !record.questions.isEmpty || !items.isEmpty || record.runState != nil else { throw SQLite.Failure.invalidRecord }
         return (record, items)
     }
 

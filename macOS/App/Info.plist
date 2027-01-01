@@ -14,8 +14,8 @@
     <key>CFBundleIconFile</key><string>MeetDocs</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSArchitecturePriority</key><array><string>arm64</string></array>
-    <key>NSMicrophoneUsageDescription</key><string>マイクをオンにした会議中に、自分の発言から質問を検出するために使います。</string>
-    <key>NSSpeechRecognitionUsageDescription</key><string>ブラウザと任意のマイクの音声を、この Mac で日本語に文字起こしします。</string>
+    <key>NSMicrophoneUsageDescription</key><string>Meet のミュート解除中に自分の発言を文字起こしし、質問検出と議事録作成に使います。</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>ブラウザと連動中のマイクの音声を、この Mac で日本語に文字起こしします。</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>

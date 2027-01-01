@@ -39,6 +39,10 @@ final class AnswerPins {
 struct AnswerContent: View {
     let row: QuestionRow
     var highlighted = false
+    var mini = false
+    var retry: (() -> Void)?
+    @ViewState private var expanded = false
+    @ViewState private var sources = false
     @Environment(AnswerPins.self) private var pins
     @ViewState private var editing = false
     @ViewState private var copied = false
@@ -46,6 +50,10 @@ struct AnswerContent: View {
     @ViewState private var copyError = false
 
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         Group { answerBody }
@@ -57,35 +65,45 @@ struct AnswerContent: View {
         switch row.result {
         case let .success(answer):
             VStack(alignment: .leading, spacing: 8) {
-                if highlighted {
-                    let parts = answer.summary.split(separator: "。", maxSplits: 1, omittingEmptySubsequences: false)
-                    let lead = String(parts[0]) + (parts.count > 1 ? "。" : "")
-                    let rest = String(parts.dropFirst().first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let headline = Text(lead).font(.system(size: 16, weight: .semibold))
-                    let detail = Text(rest.isEmpty ? "" : "\n" + rest).font(.system(size: 14))
-                    Text("\(headline)\(detail)")
-                        .lineSpacing(5).textSelection(.enabled)
-                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MeetingStyle.soft, in: .rect(cornerRadius: 12))
-                } else {
-                    Text(answer.summary).textSelection(.enabled)
-                }
-                HStack(spacing: 8) {
-                    if let source = answer.source {
-                        Link(destination: source.url) {
-                            Label(source.title, systemImage: "arrow.up.right")
-                                .lineLimit(2)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(answer.conclusion)
+                        .font(mini ? .headline : .title3.weight(.semibold))
+                        .lineSpacing(4).textSelection(.enabled)
+                        .accessibilityIdentifier("answer.conclusion")
+                    if !mini && !answer.detail.isEmpty {
+                        Button(expanded ? "補足を閉じる" : "補足", systemImage: expanded ? "chevron.up" : "chevron.down") {
+                            expanded.toggle()
+                        }.buttonStyle(.link).accessibilityIdentifier("answer.detail")
+                        if expanded {
+                            Text(answer.detail).lineSpacing(4).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                    }
+                }
+                .padding(highlighted ? 16 : 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(highlighted ? MeetingStyle.soft : Color.clear, in: .rect(cornerRadius: 12))
+                HStack(spacing: 8) {
+                    if mini {
+                        Text("結論のみ").foregroundStyle(.secondary)
+                    } else if answer.source != nil {
+                        Button(sources ? "出典を閉じる" : "出典 1件", systemImage: sources ? "chevron.up" : "chevron.down") {
+                            sources.toggle()
+                        }.buttonStyle(.link).accessibilityIdentifier("answer.sources")
                     } else {
-                        Text("Web 検索なし").foregroundStyle(.secondary)
+                        Label("Web 検索なし", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    pinButton
+                    if !mini { pinButton }
                     copyMenu(answer)
                 }
                 .font(.caption)
                 .controlSize(.small)
                 .transition(.opacity.animation(reduced ? nil : Motion.change.delay(0.06)))
+                if !mini, sources, let source = answer.source {
+                    Link(destination: source.url) { Label(source.title, systemImage: "arrow.up.right") }
+                        .font(.callout)
+                }
                 if pinError {
                     Text("ピンを更新できませんでした。履歴の保存状態を確認してください。").font(.caption)
                 }
@@ -98,14 +116,20 @@ struct AnswerContent: View {
                 }
             }
         case let .failure(reason):
-            Text(reason.message).foregroundStyle(.secondary)
+            HStack {
+                Label(reason.message, systemImage: "exclamationmark.triangle").foregroundStyle(MeetingStyle.amber)
+                if let retry {
+                    Button("再試行", action: retry).accessibilityIdentifier("answer.retry")
+                }
+            }
         case nil:
             HStack(spacing: 8) {
-                SearchDots()
+                SearchDots().foregroundStyle(MeetingStyle.accent)
                 Text(row.stage?.label ?? SearchStage.queued.label).contentTransition(.opacity).motion(row.stage?.label)
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            .font(.callout.weight(.medium))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("answer.progress")
         }
     }
 
@@ -131,6 +155,7 @@ struct AnswerContent: View {
     private func copyMenu(_ answer: Answer) -> some View {
         let draft = AnswerCopy(answer: answer, question: row.text)
         return Menu {
+            if !answer.detail.isEmpty { Button("結論のみ") { copy(answer.conclusion) } }
             Button("回答のみ") {
                 var bodyOnly = draft
                 bodyOnly.includeSource = false
@@ -188,6 +213,10 @@ private struct AnswerEditor: View {
         hasSource = answer.source != nil
         self.copy = copy
     }
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

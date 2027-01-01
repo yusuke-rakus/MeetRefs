@@ -8,6 +8,10 @@ struct ContextReviewButton: View {
     let context: ContextAssistance
     @ViewState private var showing = false
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         if let first = context.pending.first {
             Button { showing = true } label: {
@@ -43,6 +47,10 @@ private struct ReviewEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var draft: String?
     @ViewState private var selected: Int?
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         if let review = context.pending.first(where: { $0.id == id })?.review {

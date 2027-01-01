@@ -1,0 +1,90 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		110000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = 110000000000000000000002;
+			developmentRegion = ja;
+			knownRegions = (ja, en, Base);
+			mainGroup = 110000000000000000000003;
+			productRefGroup = 110000000000000000000004;
+			projectDirPath = "";
+			targets = (110000000000000000000005);
+		};
+		110000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (110000000000000000000006);
+			defaultConfigurationName = Debug;
+		};
+		110000000000000000000003 = {
+			isa = PBXGroup;
+			children = (110000000000000000000007, 110000000000000000000004);
+			sourceTree = "<group>";
+		};
+		110000000000000000000004 = {
+			isa = PBXGroup;
+			children = (110000000000000000000008);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		110000000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000000000000000000009;
+			buildPhases = (110000000000000000000010);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (110000000000000000000007);
+			name = MeetDocsUITests;
+			productName = MeetDocsUITests;
+			productReference = 110000000000000000000008;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		110000000000000000000006 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		110000000000000000000007 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		110000000000000000000008 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			path = MeetDocsUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		110000000000000000000009 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (110000000000000000000011);
+			defaultConfigurationName = Debug;
+		};
+		110000000000000000000010 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		110000000000000000000011 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.yusukematsumoto.meetdocs.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+	};
+	rootObject = 110000000000000000000001;
+}

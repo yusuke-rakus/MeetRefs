@@ -12,6 +12,10 @@ struct GlossaryStrip: View {
         return glossary.recent.filter { names.insert($0.name.precomposedStringWithCompatibilityMapping.lowercased()).inserted }
     }
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         HStack(spacing: 10) {
             Text("用語").font(.caption).foregroundStyle(.secondary)
@@ -50,6 +54,10 @@ struct GlossaryStrip: View {
 private struct TermDescription: View {
     let term: GlossaryTerm
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -68,6 +76,10 @@ private struct VisibilityActions: View {
     let glossary: Glossary
     let term: GlossaryTerm
     var close: () -> Void = {}
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         HStack {
@@ -111,6 +123,10 @@ struct GlossaryLibrary: View {
         }
     }
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         VStack(spacing: 12) {
             HStack {
@@ -118,6 +134,7 @@ struct GlossaryLibrary: View {
                 Toggle("リアルタイム解説", isOn: $glossary.enabled).toggleStyle(.switch).controlSize(.small)
                 Spacer()
                 Button("用語を追加", systemImage: "plus") { editing = GlossaryTerm("", "", "") }
+                    .accessibilityIdentifier("glossary.add")
                 Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("表示", selection: $scope) {
@@ -127,6 +144,7 @@ struct GlossaryLibrary: View {
                 Text("非表示").tag(Scope.hidden)
             }.pickerStyle(.segmented).labelsHidden()
             TextField("用語・正式名称・別表記を検索", text: $filter).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("glossary.search")
             List(results) { term in
                 VStack(alignment: .leading, spacing: 8) {
                     TermDescription(term: term)
@@ -177,14 +195,20 @@ private struct TermEditor: View {
 
     private func clean(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("個人辞書").font(.headline)
             Form {
                 TextField("用語", text: $term.name)
+                    .accessibilityIdentifier("glossary.name")
                 TextField("正式名称", text: $term.fullName, prompt: Text("任意"))
                 TextField("別表記", text: $aliases, prompt: Text("読み方や別名を「、」で区切る"))
                 TextField("意味", text: $term.meaning, axis: .vertical).lineLimit(3...6)
+                    .accessibilityIdentifier("glossary.meaning")
             }
             Text("この Mac に保存します。会議を削除しても個人辞書には残ります。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -200,6 +224,7 @@ private struct TermEditor: View {
                     dismiss()
                 }
                 .disabled(clean(term.name).isEmpty || clean(term.meaning).isEmpty)
+                .accessibilityIdentifier("glossary.save")
                 .keyboardShortcut(.defaultAction)
             }
         }.padding(20).frame(width: 450)

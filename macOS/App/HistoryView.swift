@@ -41,7 +41,7 @@ struct HistoryView: View {
 
     private var sessions: [MeetingRecord] {
         let saved = records.filter { $0.id != meeting.current.id }
-        return meeting.current.questions.isEmpty && currentItems.isEmpty ? saved : [meeting.current] + saved
+        return meeting.current.questions.isEmpty && currentItems.isEmpty && !records.contains(where: { $0.id == meeting.current.id }) ? saved : [meeting.current] + saved
     }
 
     private var filtered: [MeetingRecord] { sessions.filter { project.includes($0.projectName) } }
@@ -72,6 +72,10 @@ struct HistoryView: View {
                     currentID: meeting.current.id, completed: meeting.current.questions.map { $0.result != nil },
                     sessionCount: records.count)
     }
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -139,6 +143,7 @@ struct HistoryView: View {
                                     if meeting.busy && record.id == meeting.current.id {
                                         Label("会議中", systemImage: "waveform.circle.fill").foregroundStyle(.green)
                                     }
+                                    if let state = record.runState { Text(state.label).foregroundStyle(.secondary) }
                                     Spacer()
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }.padding(.vertical, 8).contentShape(Rectangle())
@@ -296,35 +301,15 @@ struct HistoryView: View {
                             detail = nil
                         } catch { problem = "履歴を削除できませんでした。" }
                     }
-                } message: { Text("この会議の決定・宿題とピン留めも削除されます。") }
+                } message: { Text("議事録・文字起こし・質問と回答・決定・宿題・ピン留めも削除されます。復元できません。") }
         }
         .padding([.horizontal, .bottom])
         Divider()
-        ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(spacing: 22) {
-                    let items = record.id == meeting.current.id ? currentItems : (detail?.id == record.id ? savedItems : [])
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Label("決定・宿題", systemImage: "checklist").font(.headline)
-                            ForEach(items) { item in FollowUpSummary(item: item) }
-                        }.padding(12).background(.background, in: .rect(cornerRadius: 12))
-                    }
-                    ForEach(record.questions) { row in
-                        QuestionCard(row: row)
-                            .padding(6)
-                            .background(row.id == opened?.id ? Color.accentColor.opacity(0.09) : .clear,
-                                        in: .rect(cornerRadius: 12))
-                            .id(row.id)
-                    }
-                }.frame(maxWidth: 740).padding().frame(maxWidth: .infinity)
-            }
-            .id(record.id)
-            .background(.quaternary.opacity(0.20))
-            .onChange(of: record.questions.isEmpty, initial: true) { _, empty in
-                if !empty, let opened { scroll.scrollTo(opened.id, anchor: .top) }
-            }
-        }
+        ArchiveTabs(meeting: meeting, record: record, question: opened?.id) {
+            let items = record.id == meeting.current.id ? currentItems : (detail?.id == record.id ? savedItems : [])
+            if items.isEmpty { Text("決定・宿題はありません").foregroundStyle(.secondary) }
+            ForEach(items) { item in FollowUpSummary(item: item) }
+        }.id(record.id)
         .task(id: record.id) {
             problem = nil
             guard record.id != meeting.current.id else { return }
@@ -337,7 +322,7 @@ struct HistoryView: View {
                 }.value
                 saved.questions = questions
                 guard !Task.isCancelled else { return }
-                guard !questions.isEmpty || !items.isEmpty else {
+                guard !questions.isEmpty || !items.isEmpty || record.runState != nil else {
                     records.removeAll { $0.id == id }
                     selection = nil
                     opened = nil

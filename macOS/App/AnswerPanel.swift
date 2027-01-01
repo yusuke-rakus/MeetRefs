@@ -42,11 +42,16 @@ struct AnswerPanelButton: View {
         return KeyboardShortcut(KeyEquivalent(key), modifiers: [.control, .option, .command])
     }
 
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
+
     var body: some View {
         Button("小窓", systemImage: panel.shortcutFailed ? "exclamationmark.triangle" : "pip") {
             panel.toggle(meeting)
         }
         .symbolEffect(.bounce, value: !reduced && panel.visible)
+        .accessibilityIdentifier("answer.panel")
         .keyboardShortcut(localShortcut)
         .disabled(meeting.phase != .running)
         .help(panel.shortcutFailed ? "小窓のキーを登録できません。設定で変更してください。" : "回答の小窓を表示・非表示")
@@ -62,6 +67,7 @@ final class AnswerPanel {
     @ObservationIgnored private var hotKey: PanelHotKey?
 
     fileprivate func register(_ shortcut: PanelShortcut, meeting: Meeting) {
+        guard !isUITestApp else { return }
         hotKey = nil
         hotKey = PanelHotKey(shortcut) { [weak self, weak meeting] in
             if let meeting { self?.toggle(meeting) }
@@ -80,11 +86,11 @@ final class AnswerPanel {
         selection = PanelSelection()
     }
 
-    fileprivate func resizeForPoints(_ extra: CGFloat) {
+    fileprivate func resize(_ height: CGFloat) {
         guard let window else { return }
         var frame = window.frame
         let top = frame.maxY
-        frame.size.height = 235 + extra
+        frame.size.height = height
         frame.origin.y = max(window.screen?.visibleFrame.minY ?? -CGFloat.infinity, top - frame.height)
         window.setFrame(frame, display: true)
     }
@@ -184,15 +190,25 @@ private final class AnswerWindow: NSPanel, NSWindowDelegate {
 private struct PanelContent: View {
     let controller: AnswerPanel
     let meeting: Meeting
+    @AppStorage("answerPanelMini") private var mini = false
+
+    #if DEBUG
+    @ObservedObject private var injection = HotReload.shared
+    #endif
 
     var body: some View {
         let rows = meeting.current.questions
         let index = controller.selection.index(in: rows)
-        VStack(spacing: 10) {
+        let priority = meeting.clarifications?.open.first?.priority
+        let height: CGFloat = mini ? 144 : 268 + (priority == .high ? 148 : (priority == nil ? 0 : 36))
+        VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Button("小窓を閉じる", systemImage: "xmark.circle.fill") { controller.toggle(meeting) }
                     .labelStyle(.iconOnly).foregroundStyle(.secondary)
                 Text("Meet Docs").font(.headline)
+                Button(mini ? "標準" : "ミニ") { mini.toggle() }
+                    .foregroundStyle(MeetingStyle.accent)
+                    .accessibilityIdentifier("answer.mode")
                 Spacer()
                 if let index {
                     if !controller.selection.followsLatest {
@@ -212,34 +228,30 @@ private struct PanelContent: View {
             }
             .buttonStyle(.plain)
             Divider()
-            if meeting.phase == .running, let ask = meeting.ask { AskButton(ask: ask) }
-            if let context = meeting.context {
-                ContextReviewButton(meeting: meeting, context: context)
-            }
-            if let list = meeting.clarifications {
-                ClarificationStrip(list: list, compact: true)
-                    .onChange(of: list.open.first?.priority, initial: true) {
-                        let priority = list.open.first?.priority
-                        controller.resizeForPoints(priority == .high ? 148 : (priority == nil ? 0 : 36))
-                    }
+            if !mini {
+                if meeting.phase == .running, let ask = meeting.ask { AskButton(ask: ask) }
+                if let context = meeting.context { ContextReviewButton(meeting: meeting, context: context) }
+                if let list = meeting.clarifications { ClarificationStrip(list: list, compact: true) }
             }
             if let index {
                 let row = rows[index]
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(row.text).font(.headline).textSelection(.enabled)
-                        AnswerContent(row: row)
+                        if !mini { Text(row.text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+                        AnswerContent(row: row, mini: mini, retry: meeting.retryAction(for: row))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .id(row.id)
+                .scrollBounceBehavior(.basedOnSize)
             } else {
                 Label("質問を待っています", systemImage: "waveform")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(14)
+        .padding(12)
+        .onChange(of: height, initial: true) { controller.resize(height) }
         .scaleEffect(controller.visible ? 1 : 0.97)
         .motion(controller.visible, Motion.feedback)
         .motion(index)

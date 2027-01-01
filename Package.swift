@@ -7,7 +7,10 @@ let package = Package(
     targets: [
         .target(name: "MeetDocsCore", path: "macOS/Core"),
         .executableTarget(name: "MeetDocs", dependencies: ["MeetDocsCore"], path: "macOS/App",
-                          exclude: ["Info.plist"]),
+                          exclude: ["Info.plist"],
+                          linkerSettings: [
+                              .unsafeFlags(["-Xlinker", "-interposable"], .when(configuration: .debug))
+                          ]),
         .testTarget(name: "MeetDocsCoreTests", dependencies: ["MeetDocsCore"], path: "macOS/Tests"),
     ]
 )
